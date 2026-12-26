@@ -67,3 +67,67 @@ void Kraken::on_message(int64_t t, std::string&& msg) {
     }
     ctx_.writer.write(stream, t, conn(), std::move(msg));
 }
+
+// ---- Feeds that only need sorting ----
+
+void SimpleFeed::on_message(int64_t t, std::string&& msg) {
+    if (control(msg)) return;
+    const char* stream = other_;
+    for (auto& r : rules_)
+        if (msg.find(r.contains) != std::string::npos) { stream = r.stream; break; }
+    if (stream == other_ && (msg.find("rror") != std::string::npos || msg.find("ERROR") != std::string::npos))
+        log_line(cfg_.name + " ERROR: " + msg.substr(0, 300));
+    ctx_.writer.write(stream, t, conn(), std::move(msg));
+}
+
+Bitstamp::Bitstamp(Context& ctx)
+    : SimpleFeed(ctx, {"bitstamp", "ws.bitstamp.net", "/", nullptr, 15},
+                 {R"({"event":"bts:subscribe","data":{"channel":"live_trades_btcusd"}})",
+                  R"({"event":"bts:subscribe","data":{"channel":"order_book_btcusd"}})"},
+                 {{"\"bts:", "bitstamp_other"}, {"\"order_book_btcusd\"", "bitstamp_book"}, {"\"live_trades_btcusd\"", "bitstamp_trade"}},
+                 "bitstamp_other") {}
+
+bool Bitstamp::control(const std::string& m) {
+    if (m.find("bts:request_reconnect") == std::string::npos) return false;
+    reconnect("requested by server");
+    return true;
+}
+
+CryptoCom::CryptoCom(Context& ctx)
+    : SimpleFeed(ctx, {"cryptocom", "stream.crypto.com", "/exchange/v1/market", nullptr, 45},
+                 {R"({"id":1,"method":"subscribe","params":{"channels":["trade.BTC_USD","book.BTC_USD.10"]}})"},
+                 {{"\"channel\":\"book\"", "cryptocom_book"}, {"\"channel\":\"trade\"", "cryptocom_trade"}}, "cryptocom_other") {}
+
+bool CryptoCom::control(const std::string& m) {
+    if (m.find("public/heartbeat") == std::string::npos) return false;
+    // The server disconnects clients that do not echo the heartbeat ID within 5 seconds.
+    simdjson::padded_string p(m);
+    auto doc = parser_.iterate(p);
+    int64_t id = 0;
+    if (!doc["id"].get(id)) send("{\"id\":" + std::to_string(id) + ",\"method\":\"public/respond-heartbeat\"}");
+    return true;
+}
+
+std::vector<std::unique_ptr<Feed>> make_simple_feeds(Context& ctx) {
+    std::vector<std::unique_ptr<Feed>> v;
+    v.push_back(std::make_unique<Bitstamp>(ctx));
+    v.push_back(std::make_unique<CryptoCom>(ctx));
+    v.push_back(std::make_unique<SimpleFeed>(
+        ctx, Feed::Config{"gemini", "ws.gemini.com", "/", nullptr, 60},
+        std::vector<std::string>{R"({"id":"1","method":"subscribe","params":["btcusd@bookTicker","btcusd@trade"]})"},
+        std::vector<SimpleFeed::Rule>{{"\"B\":", "gemini_bbo"}, {"\"t\":", "gemini_trade"}}, "gemini_other"));
+    v.push_back(std::make_unique<SimpleFeed>(
+        ctx, Feed::Config{"lmax", "public-data-api.london-digital.lmax.com", "/v1/web-socket", nullptr, 30},
+        std::vector<std::string>{R"({"type":"SUBSCRIBE","channels":[{"name":"ORDER_BOOK","instruments":["btc-usd"]},{"name":"TICKER","instruments":["btc-usd"]}]})"},
+        std::vector<SimpleFeed::Rule>{{"\"type\":\"ORDER_BOOK\"", "lmax_book"}, {"\"type\":\"TICKER\"", "lmax_ticker"}}, "lmax_other"));
+    v.push_back(std::make_unique<SimpleFeed>(
+        ctx, Feed::Config{"bullish_quotes", "api.exchange.bullish.com", "/trading-api/v1/market-data/orderbook", nullptr, 60},
+        std::vector<std::string>{R"({"jsonrpc":"2.0","type":"command","method":"subscribe","params":{"topic":"l1Orderbook","symbol":"BTCUSD"},"id":"1"})"},
+        std::vector<SimpleFeed::Rule>{{"V1TALevel1", "bullish_bbo"}}, "bullish_other"));
+    // Trades can be minutes apart; pings still detect a dead connection.
+    v.push_back(std::make_unique<SimpleFeed>(
+        ctx, Feed::Config{"bullish_trades", "api.exchange.bullish.com", "/trading-api/v1/market-data/trades", nullptr, 3600},
+        std::vector<std::string>{R"({"jsonrpc":"2.0","type":"command","method":"subscribe","params":{"topic":"anonymousTrades","symbol":"BTCUSD"},"id":"1"})"},
+        std::vector<SimpleFeed::Rule>{{"V1TAAnonymousTradeUpdate", "bullish_trade"}}, "bullish_other"));
+    return v;
+}

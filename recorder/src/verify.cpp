@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<fs::path>> files;
     for (auto& e : fs::recursive_directory_iterator(argv[1])) {
         std::string name = e.path().filename().string();
-        if (e.is_regular_file() && name.ends_with(".zst")) files[name.substr(0, name.rfind('_', name.find("T")))].push_back(e.path());
+        if (e.is_regular_file() && (name.ends_with(".zst") || name.ends_with(".zst.part"))) files[name.substr(0, name.rfind('_', name.find("T")))].push_back(e.path());
     }
     for (auto& [_, v] : files)
         std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.filename() < b.filename(); });

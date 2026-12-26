@@ -45,11 +45,13 @@ int main(int argc, char** argv) {
         KalshiReference reference(ctx, signer, [&] { discovery.poll_soon(); });
         Coinbase coinbase(ctx);
         Kraken kraken(ctx);
+        auto others = make_simple_feeds(ctx);
         writer.event("start", "recorder", 0);
         markets.start();
         reference.start();
         coinbase.start();
         kraken.start();
+        for (auto& f : others) f->start();
         discovery.start();
 
         asio::signal_set signals(io, SIGINT, SIGTERM);
@@ -61,6 +63,7 @@ int main(int argc, char** argv) {
                 if (ec) return;
                 if (sig == SIGUSR1) markets.snapshot_all("signal");
                 else for (Feed* f : std::initializer_list<Feed*>{&markets, &reference, &coinbase, &kraken}) f->reconnect("signal");
+                if (sig == SIGUSR2) for (auto& f : others) f->reconnect("signal");
                 wait_control();
             });
         };

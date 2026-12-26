@@ -1,6 +1,6 @@
 # Market data recorder
 
-Records every KXBTCD market on Kalshi, the BTC index Kalshi relays, and BTC trades and quotes from Coinbase and Kraken. It only reads data; it contains no order code.
+Records every KXBTCD market on Kalshi, the BTC index Kalshi relays, and BTC/USD trades and quotes from all seven exchanges behind that index. It only reads data; it contains no order code.
 
 ## Build and run
 
@@ -31,13 +31,24 @@ Files are `<stream>/<UTC date>/<stream>_<start time>.jsonl.zst`, one per stream 
 | `kalshi_market_list` | Strikes, rules, and open and close times |
 | `kalshi_rest_book` | Sampled REST books, used by `verify` |
 | `coinbase_book`, `coinbase_trade` | BTC-USD book (batched by Coinbase) and trades |
-| `kraken_bbo`, `kraken_trade` | BTC/USD best bid and ask, and trades |
+| `kraken_bbo`, `kraken_trade` | Best bid and ask, and trades |
+| `bitstamp_book`, `bitstamp_trade` | Top 100 levels about 10 times per second, and trades |
+| `gemini_bbo`, `gemini_trade` | Best bid and ask, and trades |
+| `cryptocom_book`, `cryptocom_trade` | Top 10 levels, and trades |
+| `bullish_bbo`, `bullish_trade` | Best bid and ask, and trades |
+| `lmax_book`, `lmax_ticker` | Book once per second, and last trade with best bid and ask |
+| `*_other` | Subscription replies and anything unrecognized |
 | `recorder_events` | Connects, disconnects, gaps, clock status, disk space, REST round-trip times |
 
 A name ending in `.part` is still being written. `.crashed` marks a file cut off by a crash; it is readable up to its last flush, at most a few seconds earlier.
 
+Lost messages are detected for Kalshi (sequence numbers) and for Coinbase and Kraken trades (consecutive trade IDs). The other feeds have no usable counter, so only disconnects are logged.
+
+Several feeds start with a batch of recent trades on connecting (Bullish, Crypto.com, Coinbase's `last_match`). Remove duplicates by trade ID.
+
 ## Rebuilding books
 
 - **Kalshi:** a snapshot replaces the book. Add each later change on the same connection, skipping any whose `clock` is at or below the snapshot's. Several changes can share one `clock`. Fresh snapshots arrive just after each hour, on every reconnect, and after any gap.
+- **Bitstamp, Crypto.com, LMAX:** every message is a complete view of the levels listed above.
 - **Coinbase:** a snapshot arrives only on connecting, so start from the latest one, which may be in an earlier file.
 - Discard books when `c` changes, and wait for the new snapshot.
