@@ -1,0 +1,6 @@
+recorder/build/
+data/
+*.pem
+*.key
+*:Zone.Identifier
+PLAN.md

@@ -1,0 +1,18 @@
+[Unit]
+Description=Kalshi and BTC market data recorder
+After=network-online.target chrony.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=azureuser
+ExecStart=/home/azureuser/recorder/recorder --data-dir /home/azureuser/recorder/data/raw
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+MemoryMax=600M
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

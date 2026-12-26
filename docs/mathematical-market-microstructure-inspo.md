@@ -4,6 +4,8 @@
 
 This is the shared reference for every chat in this project. When a chat makes a decision that changes something here, record it in the Decision Log (Section 4) and update the relevant section. Nothing in this document is financial advice.
 
+**This revision:** additions marked **[Proposed P#]** are not approved yet (see Section 4). The sample-size figures in Section 7 are corrected directly.
+
 ---
 
 ## 1. Goal
@@ -70,6 +72,23 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
 | 8 | Short model lookback, long backtest. | How much history the model reads is a separate question from how many events are needed to judge it. | Dec 25, 2026 |
 | 9 | Dashboard is built last. | Not needed until the system trades. | Dec 25, 2026 |
 
+### Proposed, awaiting approval
+
+Once approved, move an item into the table above with its date.
+
+| # | Proposal | Rationale | Section |
+|---|---|---|---|
+| P1 | Store source and local receive timestamps on every message, with a synced clock. Check the recorded book against periodic REST snapshots. | Lead-lag can't be measured later without timestamps. Sequence checks alone may miss a book-building error. | 5, 10 |
+| P2 | Start the R snapshot stopgap now. | Unrecorded depth can't be recovered. | 11 |
+| P3 | Halt on crossed quotes across strikes; only flag mid inversions. | Wide spreads alone can invert mids. | 6, 8 |
+| P4 | Blend weights non-negative and shared across strikes; downweight wide-spread mids. | Limits overfitting and noisy inputs. | 6 |
+| P5 | Solve Kelly jointly over the settlement grid. | Strikes in one event are one bet. | 8 |
+| P6 | Demo tests order handling; a paper ledger on production data judges performance. | Demo fills and prices may not reflect production. | 10 |
+| P7 | Flag scheduled releases, let tail thickness vary with time to settlement, add proxy error to variance, and open no trades in the final minute until that error is measured. | These are risks the v0 model doesn't capture. | 6 |
+| P8 | Score at fixed times, simulate latency, keep a final holdout, log every variant, and decompose each trade. | Protects against a lucky or unrealistic backtest. | 7 |
+| P9 | Phase 1 needs a pass/fail gate against the market mid. | "Compared with" allows a model that loses to move forward. | 10 |
+| P10 | Resting orders carry an expiry, and post-fill fair value is measured before relying on maker orders. | Protects against a dead process and adverse selection. | 6, 8 |
+
 ## 5. System architecture
 
 ```
@@ -94,6 +113,8 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
                               Logs, alerts, P&L records (dashboard later)
 ```
 
+**[Proposed P1] Recorder requirements:** each message keeps the source timestamp (where provided) and the local receive time, with the host clock synced by NTP or similar. The local book is periodically compared with a REST snapshot, allowing for timing differences, and mismatches are logged.
+
 ## 6. Model specification (v0 baseline)
 
 ### Layer 1: statistical distribution
@@ -110,9 +131,17 @@ where F is the standard normal CDF, or a Student-t CDF rescaled to unit variance
 
 **Volatility forecast.** Start with an exponentially weighted average of 1-minute realized variance. Then move to a HAR-style model combining realized volatility over the last hour, day, and week, multiplied by time-of-day seasonality factors. Fit the Student-t tail parameter on standardized residuals. Finally, fit a volatility scale factor that minimizes log loss on settled events.
 
+**[Proposed P7] Additions:**
+- Flag scheduled releases (CPI, jobs, FOMC), which time-of-day factors alone will miss.
+- Let the Student-t tail parameter vary with time to settlement.
+- When using a BTC proxy, measure its bias and error against `expiration_value`, correct the bias, and add the error variance to the settlement variance.
+- Open no new trades inside the final minute until that error is measured.
+
 ### Layer 2: market blend and ML corrections
 
 From the ladder's mid prices, compute the market-implied distribution: differencing adjacent strikes gives bucket probabilities, and fitting a curve gives the market's center and width. Blend model and market per strike with `logit(p) = a·logit(p_model) + b·logit(p_market) + c`, with a, b, c fitted walk-forward on log loss. The blend weight needs care, since too much weight on the market leaves no room for edge.
+
+**[Proposed P4]** Constrain a and b to be non-negative, share a, b and c across strikes, and downweight mids from wide spreads.
 
 ML candidates, each kept only if it beats Layer 1 out of sample: predicting next-interval volatility from order-flow features, funding rates, time of day, or options-implied volatility; and learning a correction to the Layer 1 probability. Gradient-boosted trees with probabilistic or quantile outputs are the default choice (the lightgbm or xgboost R packages).
 
@@ -120,15 +149,19 @@ ML candidates, each kept only if it beats Layer 1 out of sample: predicting next
 
 For each strike, compute the edge for YES and NO at executable prices, including the taker fee (or zero fee for resting orders, discounted for fill probability and adverse selection). Trade when edge exceeds a buffer. Size with fractional Kelly, subject to the limits in Section 8.
 
+**[Proposed P10]** Before relying on resting orders, measure how fair value moves after fills (for example, a few seconds and a few minutes later). Zero maker fees don't help if fills mostly happen when the quote is wrong.
+
 ### Data sanity checks (all layers)
 
 On a "greater" ladder, mid prices must not increase as strikes rise. A violation means stale quotes or a crossed book, not an opportunity: halt rather than trade. Also halt on stale BTC data, WebSocket sequence gaps, or unexplained large model-versus-market disagreement.
+
+**[Proposed P3]** Replace the mid-price halt: halt when a higher strike's best YES bid exceeds a lower strike's best YES ask, and only flag mid inversions.
 
 ## 7. Evaluation and backtesting principles
 
 **The event is the unit of independence.** All strikes in an event settle on the same number, so they count as roughly one observation. Use standard errors clustered by event.
 
-**Sample size.** A binary payoff near 50¢ has a standard deviation of about 50¢, so detecting a 2¢ edge at about two standard errors takes roughly 2,500 independent events. That is three to four months of hourly events, or years of daily events. Historical candles and trades can extend the backtest back in time at lower fidelity; recorded depth covers the recent period at full fidelity.
+**Sample size.** A binary payoff near 50¢ has a standard deviation of about 50¢. With 2,500 independent events, a true 2¢ edge has only about a 50% chance of clearing two standard errors. For about an 80% chance, plan on roughly 4,900 events. That is about 7 months if every hourly event produces a trade, longer if many don't, or more than a decade of daily events. Historical candles and trades can extend the backtest back in time at lower fidelity; recorded depth covers the recent period at full fidelity.
 
 **Walk-forward only.** Fit on the past, test on the next block, roll forward. No parameter, including volatility seasonality estimates, may be fitted on data from the test period. Use the timestamp at which data was known, not when it settled.
 
@@ -140,17 +173,26 @@ On a "greater" ladder, mid prices must not increase as strikes rise. A violation
 
 **Independence of the judge.** The backtesting chat owns the evaluation harness, separate from the model chat, so the code grading a model isn't tuned alongside it.
 
+**[Proposed P8] Additional rules:**
+- Score at fixed times before settlement (for example 45, 30, 15 and 5 minutes).
+- Add order latency to simulated fills.
+- Keep a final holdout period untouched until the end.
+- Log every model variant tried, since testing many makes a lucky result likely.
+- For each YES trade held to settlement (settlement = 1 or 0), split profit per contract into `(settlement − p) + (p − mid) + (mid − fill) − fee`: forecast error and luck, claimed edge, execution, and fee. Mirror this for NO.
+
 ## 8. Risk management principles
 
 **Correlation across the ladder.** Positions on different strikes of the same event are one bet on one number. Measure risk as the P&L across a grid of possible settlement values, not per contract.
 
-**Sizing.** Fractional Kelly on model edge, starting at a quarter Kelly or less, with hard caps.
+**Sizing.** Fractional Kelly on model edge, starting at a quarter Kelly or less, with hard caps. **[Proposed P5]** Solve Kelly jointly over the settlement grid, including existing positions, not strike by strike.
 
 **Limits (values to be set in the risk chat):** maximum loss per event, maximum open exposure across all events, daily loss stop, and maximum order size relative to displayed depth.
 
-**Automatic halts:** stale BTC feed beyond a set number of seconds, Kalshi WebSocket disconnect or sequence gap, ladder monotonicity violation, model-versus-market disagreement beyond a threshold, or repeated order rejections.
+**Automatic halts:** stale BTC feed beyond a set number of seconds, Kalshi WebSocket disconnect or sequence gap, ladder monotonicity violation (see P3), model-versus-market disagreement beyond a threshold, or repeated order rejections.
 
 **Kill switch:** cancel all resting orders, block new orders, and send an alert. It must be triggerable manually and automatically.
+
+**[Proposed P10] Order expiry:** set an expiration time on every resting order (confirm the current API field), so orders lapse even if the process or connection dies and the kill switch can't run.
 
 ## 9. Workstreams and chat map
 
@@ -177,15 +219,22 @@ On a "greater" ladder, mid prices must not increase as strikes rise. A violation
 | 4. Small live | Real money under hard limits | Results within the expected range; no operational incidents |
 | 5. Expand | Longer horizons (daily 5pm ladder), more strikes, possibly other assets | Each new slice repeats the gates |
 
+**[Proposed P1]** Add to the Phase 0 gate: both timestamps recorded, and book checks against REST snapshots passing.
+
+**[Proposed P6]** In Phase 3, use demo to test order handling and a paper ledger on production data to judge performance. Run both.
+
+**[Proposed P9]** Phase 1 passes only if the blended model beats the market mid on out-of-sample log loss, with an event-clustered confidence interval on the difference that excludes zero. Two weeks of recordings may be too few to show this, so extend the sample with historical candles. If it fails, stop and rethink before building the engine.
+
 ## 11. Open questions
 
 1. **BTC price source:** license BRTI, or approximate it from constituent-exchange feeds? Decide after measuring proxy error against `expiration_value`.
-2. **Recorder timing:** the recorder is planned in C++, since R isn't well suited to a long-running, always-on WebSocket service. If the C++ recorder will take more than a week or two, a scheduled R script that snapshots order books and trades over REST can run as a stopgap so no data is lost in the meantime.
+2. **Recorder timing:** the recorder is planned in C++, since R isn't well suited to a long-running, always-on WebSocket service. If the C++ recorder will take more than a week or two, a scheduled R script that snapshots order books and trades over REST can run as a stopgap so no data is lost in the meantime. **[Proposed P2]** Start the stopgap now.
 3. **Hosting:** where the engine runs and its latency to Kalshi.
 4. **Capital and risk tolerance:** starting bankroll, loss limits.
 5. **Options-implied volatility:** whether to use Deribit, CME, or IBIT options data as an input.
 6. **The final 60 seconds:** how to price inside the averaging window without direct BRTI prints.
 7. **Tax and account checks:** tax treatment of event contracts is not simple; consult a tax professional before scaling.
+8. **Tradeable events:** what share of hourly events have near-the-money quotes good enough to trade? This sets how long the evaluation takes.
 
 ## 12. Proposed repository layout
 
