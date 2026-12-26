@@ -1,6 +1,6 @@
 # Pricing core v0
 
-Two jobs: price Kalshi's strikes from BTC data, and read the distribution implied by Kalshi's own prices. The first turns the index, volatility, and time left into a settlement distribution and a probability for each strike (`docs/COMPLETE-PLAN.md`, Section 6.2). It is a header-only C++20 library, so the live engine and R run the same code.
+Two jobs: price Kalshi's strikes from BTC data, and read the distribution implied by Kalshi's own prices. The first turns the index, volatility, and time left into a settlement distribution and a probability for each strike. It is a header-only C++20 library, so the live engine and R run the same code.
 
 - `include/pricing_core/pricing.hpp`: settlement mean and spread, normal and Student-t shapes, strike probabilities
 - `include/pricing_core/ewma.hpp`: EWMA volatility, the first benchmark forecaster

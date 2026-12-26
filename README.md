@@ -51,7 +51,6 @@ The live components use C++ for speed. Research uses R and calls the same C++ pr
 
 | Folder | Contents |
 |---|---|
-| [`docs/`](docs/COMPLETE-PLAN.md) | The full plan: methods, experiments, and decisions |
 | [`recorder/`](recorder/README.md) | C++ market data recorder, with cloud deployment and monitoring |
 | [`pricing_core/`](pricing_core/README.md) | C++ pricing library and its R package |
 | [`research/`](research/README.md) | R code for data, forecasts, and experiments |
