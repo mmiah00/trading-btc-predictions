@@ -10,15 +10,23 @@ This is the shared reference for every chat in this project. When a chat makes a
 
 ## 1. Goal
 
-Build an automated system that trades Kalshi's KXBTCD ("Bitcoin price above/below") contracts. For every strike in an event, the system estimates the probability that BTC settles above that strike, compares it with the market's prices, and trades only where the difference exceeds fees, spread, and a safety buffer.
+Build an automated system that trades Kalshi's KXBTCD ("Bitcoin price above/below") contracts **on our own model's prediction of where BTC will be at a given time** (Decision 41). The model produces a probability distribution for the settlement price and decides by itself whether to buy each contract. If the market asks whether BTC will be above X at 1pm and we predict it will be below, the system buys NO. If we predict above, it buys YES.
+
+Finding contracts that Kalshi has mispriced for other reasons, such as slow updates or volatility errors, is a bonus to take where possible. It is not the purpose of the project.
 
 ## 2. Core framing
 
-The model does not predict BTC's price. It produces a **probability distribution for the settlement value** at a given time, and from that, P(settlement > K) for every strike K. Each contract is effectively a cash-or-nothing binary option, and the project borrows its thinking from options pricing.
+Each prediction becomes a **probability distribution for the settlement value** at a given time, centered on where we think BTC will be. That gives P(settlement > K) for every strike K, so one view of BTC prices every contract. Each contract is effectively a cash-or-nothing binary option, and the project borrows its thinking from options pricing.
 
-This has three consequences that apply to every workstream. First, models are scored with probabilistic metrics (log loss, Brier score, calibration), never with "accuracy." Second, the benchmark is the market's own implied probability, not a coin flip; published evidence (Section 3.5) shows the market is a strong forecaster, so beating it is the bar. Third, the market's strike ladder is also an input: it reveals the market's own distribution (its center and width), and most trades come from disagreeing with one of those two things — for example, believing the true spread of outcomes is wider than the market prices, or seeing spot move before the book catches up.
+This has three consequences that apply to every workstream. First, models are scored with probabilistic metrics (log loss, Brier score, calibration), never with "accuracy." Second, the benchmark is the market's own implied probability, not a coin flip; published evidence (Section 3.5) shows the market is a strong forecaster, so beating it is the bar. Third, the market's strike ladder is also an input: it reveals the market's own distribution (its center and width). The main reason to trade is disagreeing with its center, because we predict BTC will end higher or lower. Disagreeing with its width is a secondary reason.
 
 The trade condition, for buying YES at ask price `a`: `edge = p_model − a − fee(a)`, and trade only if `edge > buffer`. For NO, compare `1 − p_model` against the NO ask the same way. Resting (maker) orders pay no fee on KXBTCD but must be discounted for the chance of not filling and for being filled mostly when the price is moving against you; the exact take-versus-rest rule is in Section 6.10.
+
+**The price still matters.** Predicting "below X" is not enough to buy NO. If we are 60% sure and NO costs 75¢, we would be right more often than not and still lose about 15¢ per contract on average. So every trade needs our probability to exceed its cost. This is the break-even rule, not a hunt for mispricings.
+
+**Buying NO and selling YES are the same position.** Both win if BTC ends at or below the strike. Doing both doubles the size of one bet, so the system picks whichever is cheaper. Selling YES is only different when closing YES contracts already held.
+
+**"At 1pm", not "by 1pm".** These contracts settle on the average over the final minute. Touching the price earlier in the hour does not count.
 
 ### Edge map: where each kind of edge would come from
 
@@ -26,14 +34,14 @@ A binary contract's sensitivity to volatility depends on how far the strike is f
 
 | Strike position | What moves the price | Model component | Plausible edge | Experiments |
 |---|---|---|---|---|
-| Near the money (\|z\| below ~0.5) | Spot moves; nearly insensitive to volatility | Center | Speed: reacting before the order book updates | E1, E2 |
+| Near the money (\|z\| below ~0.5) | Spot moves; nearly insensitive to volatility | Center | **Direction: predicting where BTC goes (main goal)**; speed: reacting before the order book updates | E7; E1, E2 |
 | Middle (\|z\| ~0.5 to 1.5) | Volatility | Width | Better volatility forecasting and timing | E5, E6 |
 | Far (\|z\| above ~1.5) | Tail shape and pricing biases | Shape | Structural biases (Section 3.5) and ladder shape | E4 |
 | Any strike, final 60 seconds | The partly locked-in settlement average | In-window formula and tracking error | Pricing the locked-in portion correctly | E3 |
 
 Bucket boundaries are rough and are fixed in advance from data. Bucket assignment uses the **market-implied** width (Section 6.8), not the model's, so a strike's bucket does not change when the model changes.
 
-Because near-the-money edge can only come from speed, the starting slice (Decision 4) depends on Experiment E1 (Section 9).
+Directional trades pay most near and around the money, so those strikes are part of the starting slice whenever a trade comes from a prediction (Decision 42). Trades that rely only on speed still depend on Experiment E1 (Section 9).
 
 ## 3. Market facts (verified December 2026 — re-check before relying on them)
 
@@ -91,7 +99,7 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
 | 1 | The model outputs a probability distribution, not a point forecast. | Contracts are binary options; every strike needs a probability. | Dec 25, 2026 |
 | 2 | Statistical model first. ML only as a second layer that must beat the statistical baseline out of sample. No reinforcement learning for probabilities (possibly revisited later for execution only). | Low-noise, few-parameter models calibrate well with limited data; probability estimation is a supervised problem. | Dec 25, 2026 |
 | 3 | The market's price is both the benchmark and a blend input. The blend weights may vary with a small set of inputs (time left, strike distance, disagreement between exchanges, one-sided order flow), tested in E6. | The market is a strong forecaster; blending also limits large bets when the model disagrees wildly. How much to trust the market plausibly changes with conditions, but a flexible blend overfits easily, so inputs stay few. Revised Dec 25, 2026. | Dec 25, 2026 |
-| 4 | Starting slice: KXBTCD hourly events, last ~60 minutes before settlement, strikes with real liquidity. Near-the-money strikes are included only if E1 finds a tradable catch-up delay; otherwise the slice is middle and far strikes. | Roughly 24 settlements a day gives the fastest path to a trustworthy evaluation. Near the money, speed is the only plausible edge (Section 2 edge map). Revised Dec 25, 2026. | Dec 25, 2026 |
+| 4 | Starting slice: KXBTCD hourly events, last ~60 minutes before settlement, strikes with real liquidity. Near-the-money strikes are included when the trade comes from the model's prediction (Decision 42); trades based only on speed also need E1 to find a delay. | Roughly 24 settlements a day gives the fastest path to a trustworthy evaluation. Near the money, speed is the only plausible edge (Section 2 edge map). Revised Dec 25, 2026. | Dec 25, 2026 |
 | 5 | Record every KXBTCD event and strike continuously from day one. | Kalshi provides no historical order books. | Dec 25, 2026 |
 | 6 | Stack: C++ for the live engine and the recorder; R for all research (data analysis, volatility models, backtesting, ML); data stored as Parquet. No Python. | R has the strongest time-series and volatility tooling (rugarch, highfrequency) and connects cleanly to C++ through Rcpp. One research language avoids duplicate model implementations. Revised from Python on Dec 25, 2026. | Dec 25, 2026 |
 | 7 | The pricing core is written once in C++ and called from R through Rcpp, packaged as an R package. | Backtest and live trading must run identical pricing code. | Dec 25, 2026 |
@@ -126,6 +134,13 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
 | 36 | The recorder stores compressed raw messages; a separate R step converts them to Parquet. Revises the storage detail in Decision 6. | Lighter on a small server, and Parquet can be rebuilt if the conversion changes. | Dec 25, 2026 |
 | 37 | When trading unattended, the engine fails safe: short order expiry, automatic halts, reconciliation with Kalshi at every start, and human approval to resume after a serious halt. | Nobody is watching when something goes wrong. | Dec 25, 2026 |
 | 38 | Models are refitted on a schedule. New parameters are used only if they pass fixed checks; otherwise the last good set stays in use. | An unattended bad fit would otherwise go straight into trading. | Dec 25, 2026 |
+| 39 | Size each position from one probability and its cost: p = market mid + w · (model − market mid), then quarter Kelly, then hard limits. No separate weights for time, strength, or horizon. (Section 8) | Those factors overlap, so weighting each would double-count. | Dec 25, 2026 |
+| 40 | Start with a single fitted w and paper trade until it is fitted. Versions by time or strike distance are added only if they improve results on unseen events. | Trust in the model changes stakes more than anything else, and extra versions invite overfitting. | Dec 25, 2026 |
+| 41 | The purpose is to build a model that predicts where BTC will be at a given time, as a probability distribution, and decides whether to buy each contract. The model decides; no views are entered by hand. Other mispricings are a bonus. Revises the original goal. (Sections 1, 2, 6.3) | Set by the project owner. | Dec 26, 2026 |
+| 42 | Near-the-money strikes are allowed for trades based on a prediction. Revises Decision 4, which allowed them only if E1 found a delay. | A view on direction matters most near the money; E1 tests only speed. | Dec 26, 2026 |
+| 43 | A contract is bought only when the model's probability exceeds its full cost. Real money waits until the model's paper trades are positive after fees on unseen events. | Being right more than half the time still loses money if the price is too high. | Dec 26, 2026 |
+| 44 | Improving the prediction is the priority: direction signals (E7) from order-book and trade data, then width and shape. Experiments on other mispricings continue where they are cheap, but nothing waits for them. | The prediction is the product. | Dec 26, 2026 |
+| 45 | Until a direction signal passes E7, the prediction is centered on BTC's current price. | None of the first 11 inputs tested predicted direction reliably. | Dec 26, 2026 |
 
 ## 5. System architecture
 
@@ -198,7 +213,7 @@ This formula covers both regimes with one code path. Before the window opens, ev
 
 **Final 60 seconds (E3).** Inside the window, Σ_obs comes from the relayed running average (Section 3.2) or from recorded prints. With 15 seconds left and volatility near 50% annualized, the market part of sd(A) is only about $2–3, so a few dollars of tracking error can dominate the answer. E3 tests this in shadow mode before any live use, and no new trades are opened in the final minute until tracking error is measured (Decision 28).
 
-Because σ²_s may vary second by second, intraday seasonality, scheduled releases, and the volume clock all enter through the same sum (Section 6.4). The formula works in price space and treats the index as a martingale, which matches the index's design, so the −σ²/2 lognormal term is not needed. Drift is zero apart from the short-horizon lead-lag term in Section 6.3. For the daily 5pm ladder (Phase 5), revisit whether a log-space version is more accurate.
+Because σ²_s may vary second by second, intraday seasonality, scheduled releases, and the volume clock all enter through the same sum (Section 6.4). The formula works in price space and treats the index as a martingale, which matches the index's design, so the −σ²/2 lognormal term is not needed. The baseline has zero drift apart from the short-horizon lead-lag term in Section 6.3. Predictions of direction are added in "Directional view" there. For the daily 5pm ladder (Phase 5), revisit whether a log-space version is more accurate.
 
 In the pricing core, the pre-window part of the sum is computed in one-minute buckets, with σ² per second constant within each minute. The window itself is summed second by second.
 
@@ -210,7 +225,11 @@ The index is computed from order books with no look-back window, so its own past
 
 Candidate leading venues must be ones the project can legally access. Coinbase (a constituent) and CME bitcoin futures (trading 24/7 since May 29, 2026, apart from a weekly two-hour maintenance window; paid data) are the first candidates. Offshore venues that block US access, such as Binance's global endpoints, are excluded; geographic restrictions are never routed around.
 
-**Priority depends on E1.** On an E1 go, the center is the critical component: invest in the in-house reconstruction and the lead-lag model, and score near-the-money strikes separately. On a no-go, the center only needs to be accurate enough to place strikes in the right z bucket, and effort moves to width and shape.
+**Direction (Decision 41).** A direction signal shifts the center away from the current price: center = S · (1 + shift · width), with the shift predicted from data and capped at half a width. Only signals that pass E7 are used. None has yet, so the shift is zero and the model assumes BTC is equally likely to rise or fall (Decision 45). It still makes real predictions, because the chance of ending above each strike depends on distance, time left, and volatility.
+
+The working version is in `research/model/`: `fit.R` fits it, and `predict.R` predicts the next hour and decides.
+
+**Nowcast priority depends on E1.** On an E1 go, the center is the critical component: invest in the in-house reconstruction and the lead-lag model, and score near-the-money strikes separately. On a no-go, the center only needs to be accurate enough to place strikes in the right z bucket, and effort moves to width and shape.
 
 ### 6.4 Width: the volatility forecaster
 
@@ -302,7 +321,7 @@ The average move after fills is usually negative, because resting orders tend to
 
 Example: taking is worth 1.25¢. A resting bid has 5¢ of edge if filled and a 40% chance to fill. If the average move after fills is −3¢, resting is worth 0.4 × 2¢ = 0.8¢, so take. If it is −1¢, resting is worth 0.4 × 4¢ = 1.6¢, so rest.
 
-P(fill) and the post-fill move come from E2. The post-fill move is measured against the model's fair value as well as the mid, using the model tape (Decision 21). Both must be measured before the bot relies on resting orders, since a zero maker fee doesn't help if fills mostly happen when the quote is wrong (Decision 31). Trade when the better of the two values exceeds a buffer. Size with fractional Kelly, subject to the limits in Section 8.
+P(fill) and the post-fill move come from E2. The post-fill move is measured against the model's fair value as well as the mid, using the model tape (Decision 21). Both must be measured before the bot relies on resting orders, since a zero maker fee doesn't help if fills mostly happen when the quote is wrong (Decision 31). Trade when the better of the two values exceeds a buffer. Size as described in Section 8, "Position sizing".
 
 ### 6.11 Data sanity checks (all layers)
 
@@ -356,15 +375,64 @@ After E1, priorities shift as described in Section 6.3: a go makes the center th
 
 **Correlation across the ladder.** Positions on different strikes of the same event are one bet on one number. Measure risk as the P&L across a grid of possible settlement values, not per contract.
 
-**Sizing.** Fractional Kelly on model edge, starting at a quarter Kelly or less, with hard caps. Solve Kelly jointly over the settlement grid, including existing positions, not strike by strike (Decision 26).
-
-**Limits (values to be set in the risk chat):** maximum loss per event, maximum open exposure across all events, daily loss stop, and maximum order size relative to displayed depth.
+**Sizing and limits:** see "Position sizing" below.
 
 **Automatic halts:** stale BTC feed beyond a set number of seconds, Kalshi WebSocket disconnect or sequence gap, crossed quotes across strikes (Section 6.11), model-versus-market disagreement beyond a threshold, or repeated order rejections.
 
 **Kill switch:** cancel all resting orders, block new orders, and send an alert. It must be triggerable manually and automatically.
 
 **Order expiry:** set an expiration time on every resting order (confirm the current API field), so orders lapse even if the process or connection dies and the kill switch can't run (Decision 31).
+
+### Position sizing
+
+Size comes from one probability and its cost, and hard limits are applied afterwards (Decision 39). Time, edge strength, and horizon do not get separate weights: they overlap, so weighting each would count the same thing twice.
+
+**1. Decide how much to trust the model.**
+
+```
+p = market mid + w · (model − market mid)
+```
+
+w runs from 0 (trust the market) to 1 (trust the model). It is fitted walk-forward on past data, never hand-set (Decision 14). Start with a single w. The logit blend in Section 6.8 is the more flexible version of the same idea. Use one or the other to produce p, never both, and move to the logit blend only if it does better on unseen events. Section 6.8 remains the formal test for edge.
+
+**2. Size by edge.**
+
+```
+stake = bankroll · ¼ · (p − c) / (1 − c)
+```
+
+c is the price plus the fee, per contract. This is quarter Kelly: a bigger edge gets a bigger stake. For NO, use 1 − p and the cost of buying NO. For a resting order the fee is zero, but p must first be adjusted for the average move after fills (Section 6.10). Skip any trade whose edge, p − c, is below the safety buffer.
+
+Example: a $10,000 bankroll, mid 50¢, ask 52¢, and a model probability of 60%, so c is about 53.7¢.
+
+| Trust (w) | p used | Edge | Stake from the formula | Contracts |
+|---|---|---|---|---|
+| 1.0 | 60% | 6.25¢ | about $338 | 628 |
+| 0.5 | 55% | 1.25¢ | about $68 | 125 |
+| 0.25 | 52.5% | negative | $0 | 0 |
+
+With the 2% event limit below, the first stake would be cut to $200, or 372 contracts. Trust changes the stake far more than the formula does, so fitting w deserves more work than refining the formula.
+
+**Where time fits.**
+
+- *Time to settlement* already changes the model's probability. Also test whether w should differ early, middle, and late in the hour (part of E6). Later is not assumed to be better, since near the strike a small price error can flip the result.
+- *Time money is locked up* matters little for hourly contracts. For daily ones, compare expected growth per hour when capital is tight.
+- *Changes during the hour:* recalculate the target position, and trade the difference only if it is worth more than the extra fees and spread.
+
+**Across strikes.** Strikes in one event are largely the same bet on BTC, so they are not sized separately. Choose all positions in an event together, including existing ones, to maximize expected log wealth across the possible settlement ranges, using the same p values (Decision 26). Those p values must not increase with strike; if they do, repair the ladder first (Section 6.8). The formula in step 2 is the one-strike case of this.
+
+**Limits that override the formula.** These values are placeholders until the bankroll and an acceptable bad-day loss are chosen (open question 4).
+
+| Limit | Placeholder |
+|---|---|
+| Most that can be lost on one event | 2% of bankroll |
+| Most at risk at once, across all events | 5% of bankroll |
+| Daily loss that stops trading | 5% of bankroll |
+| Largest order | 25% of displayed depth |
+
+Count resting orders as if they will all fill. The daily stop is a serious halt, so a person must approve restarting.
+
+Start with one w, and add versions by time or strike distance only if they improve results on unseen events. Paper trade until w has been fitted.
 
 ### Unattended trading
 
@@ -378,10 +446,11 @@ These rules apply before the engine trades without someone watching (Decision 37
 
 ## 9. Experiments
 
-These six experiments come from the Inspiration chat, combining a market microstructure course (MMM) and a crypto liquidity course (W). None has been tested yet. Each one drives a specific decision, and the run order below follows how much data and infrastructure each needs.
+Experiments E1–E6 come from the Inspiration chat, combining a market microstructure course (MMM) and a crypto liquidity course (W). E7 was added with Decision 41. E5 has been run; its results are in `research/README.md`. Each one drives a specific decision, and the run order below follows how much data and infrastructure each needs.
 
 | ID | Idea (source lessons) | Phase | Owner chats | Decision it drives |
 |---|---|---|---|---|
+| E7 | Direction signals (Decision 41) | 0–1, track A | Model | Which predictions of BTC's direction are traded |
 | E1 | Kalshi catch-up delay (MMM L3 + W3) | 0 | Data sources, Backtesting, Model (fair value) | Whether to trade near the money and build for speed (Decisions 4, 10) |
 | E5 | Volume clock (MMM L7 + W2) | 0–1, track A | Model | Which clock Layer 1 uses |
 | E3 | Locked-in settlement average (MMM L4 + W2) | 1, shadow only | Model, Data sources | Whether to trade in the final 60 seconds |
@@ -395,7 +464,7 @@ Every experiment follows the evaluation rules in Section 7: walk-forward, event-
 
 **Question.** After BTC moves, how much of the fair-value change shows up in the Kalshi mid after 1, 5, 10, and 30 seconds? And at our own reaction time, is the remaining mispricing larger than the taker fee plus half the spread?
 
-**Why it matters.** Near the money, the contract price barely depends on volatility, so speed is the only plausible edge there (Section 2). If Kalshi catches up faster than we can react, near-the-money speed trading is dropped before any order logic is written.
+**Why it matters.** Near the money, the contract price barely depends on volatility, so the only edges there are direction (E7) and speed (Section 2). E1 tests speed. If Kalshi catches up faster than we can react, near-the-money speed trading is dropped before any order logic is written.
 
 For scale, at about 50% annualized volatility and 30 minutes to settlement, a near-the-money contract moves about 0.2¢ per $1 of BTC. Beating the 1.75¢ taker fee plus half the spread then takes roughly an $11 move that Kalshi hasn't priced yet. With 5 minutes left, it takes only about $4.
 
@@ -466,6 +535,18 @@ Specified in Section 6.4. Runs on track A (BTC history and constituent-exchange 
 
 Specified in Section 6.8. Exchange disagreement is also tested as a Layer 1 input through the tracking-error term (Section 6.5). Kept only if walk-forward log loss beats the fixed blend.
 
+### E7 — Direction signals
+
+**Question.** Can anything we measure predict whether BTC will be higher or lower at settlement, well enough to pay for the fee and spread?
+
+**Baseline.** "BTC stays where it is."
+
+**Pass rule.** Walk-forward on track A: the settlement log score beats the baseline, with a 95% interval that excludes zero, and the signal still works when the trade starts a minute later. Then, on Kalshi's past prices, trades based on it make money after fees. Both are confirmed on the held-out weeks. Signals that fail are dropped.
+
+**First round: nothing passed.** `research/model/direction.R` tested past returns (5 minutes to 1 day), the balance of volume between rising and falling minutes, distance from the day's high and low, and the Coinbase–Bitstamp gap, on about 24,800 hours from January 2024 to October 2026. The predicted direction was right 49–52% of the time. The Coinbase–Bitstamp gap looked useful 5 minutes ahead, but the effect disappeared a minute later, so it reflected stale prices. Volume balance showed a tiny gain 60 minutes ahead, about what luck gives across 20 tests.
+
+**Next round,** which needs our own recordings: order-book imbalance and order flow on the leading exchanges, large trades, and one-sided flow on Kalshi. Scheduled releases and funding rates can be added from outside data.
+
 ## 10. Workstreams and chat map
 
 | Chat | Scope | First deliverables |
@@ -498,7 +579,7 @@ Specified in Section 6.8. Exchange disagreement is also tested as a Layer 1 inpu
 1. **BTC price source:** Kalshi relays the index (Section 3.2), which may remove the need for a separate license for live trading. The question is which combination of relayed index, direct CF Benchmarks feed, and in-house reconstruction gives the smallest tracking error (Section 6.5) and the earliest nowcast (E1).
 2. **Recorder timing (resolved Dec 25, 2026):** the C++ recorder is running, so the R stopgap was not needed.
 3. **Hosting:** the recorder runs on Azure in North Central US (Illinois) on student credit, which is enough for recording. The server stops when the credit runs out, so a paid plan must be in place before then. AWS us-east-2, next to Kalshi production (Section 3.4), and Kalshi's lower-latency options (FIX, PrivateLink, VPC peering) matter only if E1 finds a tradable delay.
-4. **Capital and risk tolerance:** starting bankroll, loss limits.
+4. **Capital and risk tolerance:** starting bankroll, and how much could be lost in a bad day and still be acceptable. These replace the placeholder limits in Section 8.
 5. **Options-implied volatility:** whether to use Deribit, CME, or IBIT options data as an input.
 6. **The final 60 seconds:** the unified formula (Section 6.2) and the relayed running average cover the mechanics. What remains is measured tracking error inside the window and whether the shadow edge holds (E3).
 7. **Tax and account checks:** tax treatment of event contracts is not simple; consult a tax professional before scaling.
@@ -548,6 +629,7 @@ kalshi-btc/
 | Encompassing test | A test of whether one forecast adds information beyond another (Section 6.8) |
 | Calibration | Whether events forecast at X% happen about X% of the time |
 | Fractional Kelly | Bet sizing at a fraction of the growth-optimal Kelly amount, to reduce risk |
+| Trust weight (w) | How far the probability used for sizing moves from the market's price toward the model's, from 0 to 1 (Section 8) |
 | Walk-forward | Testing that only ever uses past data to predict the next period |
 | Near the money / z | How far the strike is from the expected settlement average, in standard deviations of the remaining move: z = (E[A] − K) / sd(A) |
 | Implied volatility | The volatility that makes the model's price equal a strike's market price |

@@ -8,15 +8,16 @@ next_month <- function(t) month_start(month_start(t) + 32 * 86400)
 
 # Downloads every URL and returns the response bodies in order. `per_sec` keeps us under the site's limit.
 # Stops if anything still fails after several tries, so a failure can't pass as missing data.
-fetch <- function(urls, per_sec, ok = function(body) TRUE) {
-  out <- rep(NA_character_, length(urls)); size <- 2 * per_sec
+# `steady` sends requests one at a time at an even pace, for sites that refuse bursts.
+fetch <- function(urls, per_sec, ok = function(body) TRUE, steady = FALSE) {
+  out <- rep(NA_character_, length(urls)); size <- if (steady) 20 * per_sec else 2 * per_sec
   for (batch in split(seq_along(urls), ceiling(seq_along(urls) / size))) {
     todo <- batch
     for (try in 1:6) {
       began <- Sys.time()
       dir <- tempfile("fetch"); dir.create(dir); files <- file.path(dir, todo); cfg <- file.path(dir, "cfg")
       writeLines(sprintf('url = "%s"\noutput = "%s"', urls[todo], files), cfg)
-      codes <- suppressWarnings(system2("curl", c("-sS", "--compressed", "-Z", "--parallel-max", "4", "-m", "60", "-A", "market-data-research/1.0",
+      codes <- suppressWarnings(system2("curl", c("-sS", "--compressed", if (steady) c("--rate", paste0(per_sec, "/s")) else c("-Z", "--parallel-max", "4"), "-m", "60", "-A", "market-data-research/1.0",
         "-w", shQuote("%{filename_effective} %{http_code}\\n"), "-K", cfg), stdout = TRUE, stderr = FALSE))
       good <- sub(" 200$", "", grep(" 200$", codes, value = TRUE))
       for (i in seq_along(todo)) if (files[i] %in% good) {

@@ -66,51 +66,65 @@ predict_ls <- function(b, x) drop(cbind(1, x) %*% b)
 #   har_volume      har_season plus forecast trading volume (E5, nested test)
 #   volume_clock    forecast volume times forecast variance per BTC traded (E5, full version)
 forecast_all <- function(m, d, o = vol_settings) {
-  r2 <- c(NA, diff(log(m$price)))^2
-  vol <- m$cb_volume + m$bs_volume; vol[is.na(m$price)] <- NA
-  slot <- season_slot(m$start); day <- m$start %/% 86400
-  raw <- cums(r2)
-  d$actual <- remaining(raw, d)
-  weights <- d$left - 1 + 1 / 3
-  hl <- 30; keep <- 2^(-1 / hl)
-  filled <- ifelse(is.na(r2), 0, r2); seen <- as.numeric(!is.na(r2))
-  ew <- stats::filter(filled, keep, "recursive") / stats::filter(seen, keep, "recursive")
-  d$ewma <- pmax(as.numeric(ew)[d$now], o$floor_rv) * weights
-  lagged <- function(cs, floor) sapply(o$lags, function(n) log(pmax(window_sum(cs, d$now, n) / n, floor)))
-  x_raw <- lagged(raw, o$floor_rv)
-  y_raw <- log(pmax(d$actual / weights, o$floor_rv))
+  b <- vol_basics(m, d, o); d <- b$d
   for (v in c("har", "har_season", "har_volume", "volume_clock")) d[[v]] <- NA_real_
-
   month <- format(as.POSIXct(d$close - 1, origin = "1970-01-01", tz = "UTC"), "%Y-%m")
   for (mo in unique(month)[-seq_len(o$train_months)]) {
     from <- as.numeric(as.POSIXct(paste0(mo, "-01"), tz = "UTC"))
-    past <- which(m$start < from & m$start >= from - o$season_days * 86400)
-    s_var <- fit_season(r2[past], slot[past], day[past])[slot]
-    s_vol <- fit_season(vol[past], slot[past], day[past])[slot]
-    c_var <- cums(r2 / s_var); c_vol <- cums(vol / s_vol)
-    c_sv <- cums(s_var); c_sw <- cums(s_vol)
-    w_var <- remaining(c_sv, d); w_vol <- remaining(c_sw, d)   # known ahead: only the calendar
-    x_var <- lagged(c_var, o$floor_rv); x_vol <- lagged(c_vol, o$floor_vol)
-    y_var <- log(pmax(d$actual / w_var, o$floor_rv)); y_vol <- log(pmax(remaining(cums(vol), d) / w_vol, o$floor_vol))
-    for (h in o$left) {
-      tr <- which(d$left == h & d$close <= from); te <- which(d$left == h & month == mo)
-      # Forecasts of logs are turned back into variances with the average training error (smearing).
-      run <- function(x, y, scale) {
-        b <- least_squares(x[tr, , drop = FALSE], y[tr])
-        e <- y[tr] - predict_ls(b, x[tr, , drop = FALSE])
-        exp(predict_ls(b, x[te, , drop = FALSE])) * mean(exp(e), na.rm = TRUE) * scale[te]
-      }
-      d$har[te] <- run(x_raw, y_raw, weights)
-      d$har_season[te] <- run(x_var, y_var, w_var)
-      b <- least_squares(x_vol[tr, ], y_vol[tr]); v_hat <- predict_ls(b, x_vol)   # forecast log volume
-      d$har_volume[te] <- run(cbind(x_var, v_hat), y_var, w_var)
-      # Variance per BTC traded, with the calendar entering only through volume.
-      x_k <- lagged(raw, o$floor_rv) - lagged(cums(vol), o$floor_vol)
-      clock <- exp(v_hat) * w_vol
-      d$volume_clock[te] <- run(x_k, log(pmax(d$actual, o$floor_rv)) - log(clock), clock)
-    }
+    season <- vol_season(b, from, o); x <- vol_features(b, season, o)
+    fit <- vol_fit(x, d, which(d$close <= from), o); te <- which(month == mo)
+    p <- vol_apply(fit, x, d, te)
+    for (v in names(p)) d[[v]][te] <- p[[v]]
   }
   d
+}
+
+# The pieces of forecast_all, also used to forecast live with saved coefficients.
+vol_basics <- function(m, d, o = vol_settings) {
+  r2 <- c(NA, diff(log(m$price)))^2
+  vol <- m$cb_volume + m$bs_volume; vol[is.na(m$price)] <- NA
+  d$actual <- remaining(cums(r2), d)
+  d$weights <- d$left - 1 + 1 / 3
+  keep <- 2^(-1 / 30); filled <- ifelse(is.na(r2), 0, r2); seen <- as.numeric(!is.na(r2))
+  ew <- stats::filter(filled, keep, "recursive") / stats::filter(seen, keep, "recursive")
+  d$ewma <- pmax(as.numeric(ew)[d$now], o$floor_rv) * d$weights
+  list(d = d, r2 = r2, vol = vol, start = m$start, slot = season_slot(m$start), day = m$start %/% 86400)
+}
+vol_season <- function(b, from, o = vol_settings) {
+  past <- which(b$start < from & b$start >= from - o$season_days * 86400)
+  list(var = fit_season(b$r2[past], b$slot[past], b$day[past]), vol = fit_season(b$vol[past], b$slot[past], b$day[past]))
+}
+# Inputs and targets for each checkpoint. The w_ terms are known ahead, since they come only from the calendar.
+vol_features <- function(b, season, o = vol_settings) {
+  d <- b$d; s_var <- season$var[b$slot]; s_vol <- season$vol[b$slot]
+  lagged <- function(x, floor) { cs <- cums(x); matrix(sapply(o$lags, function(n) log(pmax(window_sum(cs, d$now, n) / n, floor))), nrow(d)) }
+  w_var <- remaining(cums(s_var), d); w_vol <- remaining(cums(s_vol), d)
+  raw <- lagged(b$r2, o$floor_rv)
+  list(raw = raw, var = lagged(b$r2 / s_var, o$floor_rv), vol = lagged(b$vol / s_vol, o$floor_vol), per_btc = raw - lagged(b$vol, o$floor_vol),
+       w_var = w_var, w_vol = w_vol, y_raw = log(pmax(d$actual / d$weights, o$floor_rv)), y_var = log(pmax(d$actual / w_var, o$floor_rv)),
+       y_vol = log(pmax(remaining(cums(b$vol), d) / w_vol, o$floor_vol)), y_act = log(pmax(d$actual, o$floor_rv)))
+}
+vol_fit <- function(x, d, train, o = vol_settings) {
+  # Forecasts of logs are turned back into variances with the average training error (smearing).
+  one <- function(X, y, tr) { b <- least_squares(X[tr, , drop = FALSE], y[tr]); list(b = b, smear = mean(exp(y[tr] - predict_ls(b, X[tr, , drop = FALSE])), na.rm = TRUE)) }
+  setNames(lapply(o$left, function(h) {
+    tr <- train[d$left[train] == h]
+    b <- least_squares(x$vol[tr, ], x$y_vol[tr]); v_hat <- predict_ls(b, x$vol)
+    list(vol = b, har = one(x$raw, x$y_raw, tr), har_season = one(x$var, x$y_var, tr), har_volume = one(cbind(x$var, v_hat), x$y_var, tr),
+         volume_clock = one(x$per_btc, x$y_act - v_hat - log(x$w_vol), tr))
+  }), o$left)
+}
+vol_apply <- function(fit, x, d, rows) {
+  out <- list(har = NA_real_, har_season = NA_real_, har_volume = NA_real_, volume_clock = NA_real_); out <- lapply(out, rep, length(rows))
+  for (h in names(fit)) {
+    k <- which(d$left[rows] == as.numeric(h)); i <- rows[k]; f <- fit[[h]]; if (!length(i)) next
+    v_hat <- predict_ls(f$vol, x$vol[i, , drop = FALSE])
+    run <- function(g, X, scale) exp(predict_ls(g$b, X)) * g$smear * scale
+    out$har[k] <- run(f$har, x$raw[i, , drop = FALSE], d$weights[i]); out$har_season[k] <- run(f$har_season, x$var[i, , drop = FALSE], x$w_var[i])
+    out$har_volume[k] <- run(f$har_volume, cbind(x$var[i, , drop = FALSE], v_hat), x$w_var[i])
+    out$volume_clock[k] <- run(f$volume_clock, x$per_btc[i, , drop = FALSE], exp(v_hat) * x$w_vol[i])
+  }
+  out
 }
 
 models <- c("ewma", "har", "har_season", "har_volume", "volume_clock")

@@ -51,6 +51,25 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
+## The prediction model
+
+```bash
+Rscript research/history/update.R       # get the latest history
+Rscript research/model/fit.R            # fit the model; repeat about once a month
+Rscript research/model/predict.R        # predict the next hour and decide
+Rscript research/model/predict.R score  # how past decisions have done
+```
+
+`predict.R` works from 60 to 5 minutes before the hour. It predicts the settlement price as a range, gives the chance of ending above each strike, and picks at most one contract to buy, because all strikes in an hour are the same bet on BTC. It **never places an order**: each decision is saved to `data/paper_trades.csv`.
+
+- **Center:** BTC's current price. No direction signal has passed its test yet.
+- **Width:** the volatility forecast with volume (`har_volume`, below).
+- **Decision:** buy when the model's chance is higher than the full cost, including the fee, by at least 1 cent. This gives the model full trust; how much it deserves is being measured, so treat the results as practice.
+
+`Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later.
+
+Tests: `Rscript research/model/tests/test_model.R`
+
 ## E1: Kalshi's catch-up delay
 
 `e1/e1.R` finds every BTC move in the last hour of each recorded event and reports:
@@ -68,3 +87,45 @@ How to read it:
 Not covered: the final minute (too few quotes to fit; that is E3), size beyond the best price, and breakdowns by time of day or book depth. Every row is saved to `data/e1/moves.rds` for those.
 
 Tests: `Rscript research/e1/tests/test_e1.R`
+
+## BTC history
+
+```bash
+Rscript research/history/update.R     # download, or add what is new since last time
+Rscript research/history/check.R      # coverage and agreement with Kalshi's official values
+```
+
+`update.R` needs no account and is safe to stop and rerun. The first run takes about 30 minutes, because Kalshi allows only about two requests a second. It saves to `data/history`:
+
+- **Candles:** BTC prices and volume per minute from Coinbase and Bitstamp since January 2022
+- **Settlements:** Kalshi's official settlement value for each past KXBTCD event since March 2024
+
+```r
+source("research/history/history.R")
+m <- load_minutes()    # one row per minute
+h <- load_hours(m)     # one row per hourly settlement
+```
+
+- **Each minute is labeled by when it starts**, so nothing in its row is known until 60 seconds later.
+- `settle` is Kalshi's official value where `official` is `TRUE`. Otherwise it is our estimate: the average price in the minute before the close, from both exchanges.
+- Minutes with no trades stay `NA`; they are not filled in.
+
+Tests: `Rscript research/history/tests/test_history.R`
+
+## E5: volatility forecasts
+
+`Rscript research/volatility/e5.R` compares five forecasts of how much BTC will move before settlement, made 60, 30, 15, and 5 minutes ahead. Models are refitted every month on earlier months only.
+
+| Model | Uses |
+|---|---|
+| `ewma` | A 30-minute-half-life average; the simple benchmark |
+| `har` | Volatility over the past 5 minutes, 15 minutes, hour, day, and week |
+| `har_season` | The same, adjusted for time of day and weekends |
+| `har_volume` | `har_season` plus forecast trading volume |
+| `volume_clock` | Forecast volume times forecast volatility per BTC traded |
+
+Results stop at November 1, 2026. The later weeks are for one last check, after the choice of model is settled: add `--final`, and don't change the models afterwards because of what it shows.
+
+These scores compare models with each other. They say nothing yet about beating Kalshi's prices.
+
+Tests: `Rscript research/volatility/tests/test_volatility.R`

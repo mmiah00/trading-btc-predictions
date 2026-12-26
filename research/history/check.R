@@ -14,7 +14,7 @@ cat(sprintf("Minutes: %s to %s\n", utc(min(m$start)), utc(max(m$start))))
 show(m |> group_by(year) |> summarise(minutes = n(), coinbase_pct = round(100 * mean(!is.na(coinbase)), 2), bitstamp_pct = round(100 * mean(!is.na(bitstamp)), 2),
   neither = sum(is.na(price)), typical_gap_bp = round(median(1e4 * abs(coinbase / bitstamp - 1), na.rm = TRUE), 2),
   over_50bp = sum(abs(coinbase / bitstamp - 1) > .005, na.rm = TRUE),
-  vol_pct = round(100 * sqrt(mean(diff(log(price))^2, na.rm = TRUE) * 525600)), cb_btc_per_day = round(sum(cb_volume) / (n() / 1440)), bs_btc_per_day = round(sum(bs_volume) / (n() / 1440)))))
+  vol_pct = round(100 * sqrt(mean(diff(log(price))^2, na.rm = TRUE) * 525600)), cb_btc_per_day = round(sum(cb_volume) / (n() / 1440)), bs_btc_per_day = round(sum(bs_volume) / (n() / 1440))))
 r <- rle(is.na(m$price)); e <- cumsum(r$lengths); g <- data.frame(from = utc(m$start[e - r$lengths + 1]), minutes = r$lengths)[r$values, ]
 cat("\nLongest stretches with no price from either exchange\n"); show(head(g[order(-g$minutes), ], 5))
 

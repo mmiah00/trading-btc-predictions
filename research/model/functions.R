@@ -1,0 +1,75 @@
+# The full prediction: where BTC will settle (center), how uncertain that is (width), and whether to buy.
+source("research/history/history.R"); source("research/volatility/functions.R")
+suppressMessages(library(pricingcore))
+model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.01, contracts = 100, min_cost = 0.05, max_cost = 0.95,
+                       holdout = "2026-11-01", train_months = 12)
+fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
+
+# Direction inputs, fixed before testing. All are known at the moment of the forecast.
+#   ret_*    return over the past 5 min to 1 day, in units of typical moves
+#   flow_*   share of volume traded in rising minutes minus falling ones
+#   high/low distance from the past day's high and low
+#   gap      Coinbase minus Bitstamp, against its usual level over the past hour
+direction_inputs <- function(m, d) {
+  p <- log(m$price); n <- length(p); r <- c(NA, diff(p)); r2 <- cums(r^2); at <- d$now
+  back <- function(k) { i <- at - k; ifelse(i > 0, p[at] - p[pmax(i, 1)], NA) / sqrt(pmax(window_sum(r2, at, 1440) / 1440, 1e-10) * k) }
+  vol <- m$cb_volume + m$bs_volume; sv <- cums(ifelse(is.na(r), NA, sign(r) * vol)); av <- cums(ifelse(is.na(r), NA, vol))
+  flow <- function(k) window_sum(sv, at, k) / pmax(window_sum(av, at, k), 1e-6)
+  # Highest and lowest over the past day, from 5-minute blocks for speed.
+  b <- (seq_len(n) - 1) %/% 5 + 1; hi <- as.numeric(tapply(p, b, max, na.rm = TRUE)); lo <- as.numeric(tapply(p, b, min, na.rm = TRUE))
+  hi[!is.finite(hi)] <- NA; lo[!is.finite(lo)] <- NA
+  k <- at %/% 5                                  # last block fully in the past
+  roll <- function(x, f) { e <- stats::embed(c(rep(NA, 287), x), 288); f(e) }
+  top <- roll(hi, function(e) do.call(pmax, c(as.data.frame(e), na.rm = TRUE))); bottom <- roll(lo, function(e) do.call(pmin, c(as.data.frame(e), na.rm = TRUE)))
+  day_sd <- sqrt(pmax(window_sum(r2, at, 1440), 1e-8)); ok <- k >= 1; k[!ok] <- 1
+  g <- log(m$coinbase / m$bitstamp); gap <- g[at] - window_sum(cums(g), at, 60) / 60
+  cbind(ret_5 = back(5), ret_15 = back(15), ret_60 = back(60), ret_240 = back(240), ret_1440 = back(1440), flow_5 = flow(5), flow_15 = flow(15), flow_60 = flow(60),
+        high = ifelse(ok, pmin(p[at] - top[k], 0) / day_sd, NA), low = ifelse(ok, pmax(p[at] - bottom[k], 0) / day_sd, NA), gap = pmin(pmax(coalesce(gap, 0) * 1e4, -20), 20))
+}
+
+# Regression of the standardized outcome on the inputs. The prediction is a shift of the center, in widths.
+fit_direction <- function(x, z, rows) {
+  rows <- rows[complete.cases(x[rows, , drop = FALSE], z[rows])]
+  list(b = .lm.fit(cbind(1, x[rows, , drop = FALSE]), pmin(pmax(z[rows], -4), 4))$coefficients)
+}
+apply_direction <- function(f, x, o = model_settings) { s <- drop(cbind(1, x) %*% f$b); pmin(pmax(ifelse(is.na(s), 0, s), -o$max_shift), o$max_shift) }
+
+# Walk-forward direction forecasts for every checkpoint, refitted each month on earlier months only.
+walk_direction <- function(x, d, columns = colnames(x), o = model_settings) {
+  z <- log(d$settle / d$spot) / sqrt(d$var); out <- rep(NA_real_, nrow(d))
+  month <- format(as.POSIXct(d$close - 1, origin = "1970-01-01", tz = "UTC"), "%Y-%m")
+  for (mo in sort(unique(month))[-seq_len(o$train_months)]) for (h in unique(d$left)) {
+    tr <- which(month < mo & d$left == h); te <- which(month == mo & d$left == h)
+    if (length(te)) out[te] <- apply_direction(fit_direction(x[, columns, drop = FALSE], z, tr), x[te, columns, drop = FALSE], o)
+  }
+  out
+}
+shifted_score <- function(d, shift, nu = model_settings$nu) log_score(d$settle, d$spot * exp(shift * sqrt(d$var)), d$var, nu)
+
+# Chooses what to buy, if anything. A strike is worth buying when our probability beats its full cost by the buffer.
+# trust moves our probability toward Kalshi's (plan, Section 8). All strikes are the same bet, so at most one is chosen.
+decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings) {
+  d <- tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, o$nu), mid = (coalesce(bid, 0) + coalesce(ask, 1)) / 2)
+  p <- d$mid + trust * (d$model_yes - d$mid)
+  yes <- ask + fee(ask, o$contracts); no <- 1 - bid + fee(bid, o$contracts)
+  up <- coalesce(p - yes, -Inf) > coalesce(1 - p - no, -Inf)
+  d$side <- ifelse(up, "YES", "NO"); d$cost <- ifelse(up, yes, no); d$p_win <- ifelse(up, p, 1 - p); d$edge <- d$p_win - d$cost
+  ok <- !is.na(d$edge) & d$edge > o$buffer & d$cost >= o$min_cost & d$cost <= o$max_cost
+  growth <- ifelse(ok, d$p_win * log(d$p_win / d$cost) + (1 - d$p_win) * log((1 - d$p_win) / (1 - d$cost)), -Inf)
+  d$buy <- ok & seq_along(ok) == which.max(growth)
+  d
+}
+
+# Variance from now to `close`, from the saved model and recent minutes. The model is fitted for 60, 30, 15, and
+# 5 minutes ahead; times in between are interpolated.
+live_variance <- function(model, m, close, o = model_settings) {
+  left <- round((close - (max(m$start) + 60)) / 60)
+  if (left < 5 || left > 60) stop("the model covers 5 to 60 minutes before settlement; this is ", left)
+  ahead <- tibble(start = max(m$start) + 60 * seq_len(left)); m <- bind_rows(m, ahead)
+  d <- tibble(close, settle = NA_real_, end = nrow(m), left, now = nrow(m) - left)
+  b <- vol_basics(m, d); x <- vol_features(b, model$season)
+  hs <- sort(as.numeric(names(model$vol))); lo <- max(hs[hs <= left]); hi <- min(hs[hs >= left])
+  one <- function(h) log(vol_apply(setNames(model$vol[as.character(h)], left), x, b$d, 1)[[o$vol]])
+  w <- if (hi == lo) 0 else log(left / lo) / log(hi / lo)
+  exp((1 - w) * one(lo) + w * one(hi))
+}
