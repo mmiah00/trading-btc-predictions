@@ -3,4 +3,4 @@ data/
 *.pem
 *.key
 *:Zone.Identifier
-PLAN.md
+PLAN.md.cache/
