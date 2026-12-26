@@ -17,3 +17,11 @@ ewma_variance_cpp <- function(time, price, half_life, max_gap, min_weight) {
     .Call(`_pricingcore_ewma_variance_cpp`, time, price, half_life, max_gap, min_weight)
 }
 
+fit_ladders_cpp <- function(id, strike, bid, ask, fixed_sd, nu, fit_nu, mid_pull, huber) {
+    .Call(`_pricingcore_fit_ladders_cpp`, id, strike, bid, ask, fixed_sd, nu, fit_nu, mid_pull, huber)
+}
+
+implied_variance_cpp <- function(sd, spot, tau, rel_err2, prints, last_print_offset) {
+    .Call(`_pricingcore_implied_variance_cpp`, sd, spot, tau, rel_err2, prints, last_print_offset)
+}
+

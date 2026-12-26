@@ -69,12 +69,49 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// fit_ladders_cpp
+DataFrame fit_ladders_cpp(NumericVector id, NumericVector strike, NumericVector bid, NumericVector ask, NumericVector fixed_sd, double nu, bool fit_nu, double mid_pull, double huber);
+RcppExport SEXP _pricingcore_fit_ladders_cpp(SEXP idSEXP, SEXP strikeSEXP, SEXP bidSEXP, SEXP askSEXP, SEXP fixed_sdSEXP, SEXP nuSEXP, SEXP fit_nuSEXP, SEXP mid_pullSEXP, SEXP huberSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type id(idSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type strike(strikeSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type bid(bidSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type ask(askSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type fixed_sd(fixed_sdSEXP);
+    Rcpp::traits::input_parameter< double >::type nu(nuSEXP);
+    Rcpp::traits::input_parameter< bool >::type fit_nu(fit_nuSEXP);
+    Rcpp::traits::input_parameter< double >::type mid_pull(mid_pullSEXP);
+    Rcpp::traits::input_parameter< double >::type huber(huberSEXP);
+    rcpp_result_gen = Rcpp::wrap(fit_ladders_cpp(id, strike, bid, ask, fixed_sd, nu, fit_nu, mid_pull, huber));
+    return rcpp_result_gen;
+END_RCPP
+}
+// implied_variance_cpp
+NumericVector implied_variance_cpp(NumericVector sd, NumericVector spot, NumericVector tau, double rel_err2, int prints, int last_print_offset);
+RcppExport SEXP _pricingcore_implied_variance_cpp(SEXP sdSEXP, SEXP spotSEXP, SEXP tauSEXP, SEXP rel_err2SEXP, SEXP printsSEXP, SEXP last_print_offsetSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type sd(sdSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type spot(spotSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type tau(tauSEXP);
+    Rcpp::traits::input_parameter< double >::type rel_err2(rel_err2SEXP);
+    Rcpp::traits::input_parameter< int >::type prints(printsSEXP);
+    Rcpp::traits::input_parameter< int >::type last_print_offset(last_print_offsetSEXP);
+    rcpp_result_gen = Rcpp::wrap(implied_variance_cpp(sd, spot, tau, rel_err2, prints, last_print_offset));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_pricingcore_settlement_dist_cpp", (DL_FUNC) &_pricingcore_settlement_dist_cpp, 8},
     {"_pricingcore_prob_above_cpp", (DL_FUNC) &_pricingcore_prob_above_cpp, 4},
     {"_pricingcore_shape_cdf_cpp", (DL_FUNC) &_pricingcore_shape_cdf_cpp, 2},
     {"_pricingcore_ewma_variance_cpp", (DL_FUNC) &_pricingcore_ewma_variance_cpp, 5},
+    {"_pricingcore_fit_ladders_cpp", (DL_FUNC) &_pricingcore_fit_ladders_cpp, 9},
+    {"_pricingcore_implied_variance_cpp", (DL_FUNC) &_pricingcore_implied_variance_cpp, 6},
     {NULL, NULL, 0}
 };
 

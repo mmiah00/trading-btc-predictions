@@ -3,7 +3,8 @@ data/
 *.pem
 *.key
 *:Zone.Identifier
-PLAN.md.cache/
+PLAN.md
+.cache/
 *.o
 *.so
 ops.env

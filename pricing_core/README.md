@@ -1,9 +1,10 @@
 # Pricing core v0
 
-Turns the index, volatility, and time left into a settlement distribution and a probability for each strike (`docs/COMPLETE-PLAN.md`, Section 6.2). It is a header-only C++20 library, so the live engine and R run the same code.
+Two jobs: price Kalshi's strikes from BTC data, and read the distribution implied by Kalshi's own prices. The first turns the index, volatility, and time left into a settlement distribution and a probability for each strike (`docs/COMPLETE-PLAN.md`, Section 6.2). It is a header-only C++20 library, so the live engine and R run the same code.
 
 - `include/pricing_core/pricing.hpp`: settlement mean and spread, normal and Student-t shapes, strike probabilities
 - `include/pricing_core/ewma.hpp`: EWMA volatility, the first benchmark forecaster
+- `include/pricing_core/market_fit.hpp`: the center, width, and tails implied by Kalshi's ladder
 - `rpkg/`: the R package `pricingcore`
 
 ## Use from R
@@ -22,6 +23,22 @@ price_ladder(spot = 49500, tau = 1800, var_per_sec = vol_to_var(0.45), strikes =
 ```
 
 `settlement_dist()` and `prob_above()` do the same for many moments at once.
+
+## Market fit
+
+```r
+f <- fit_ladder(strike, bid, ask, nu = 5)   # YES prices in dollars; NA where a side is missing
+f$mean; f$sd                                # implied center and width
+annual_vol(implied_variance(f$sd, spot = 49500, tau = 900))
+```
+
+`fit_ladders()` fits many moments at once. The curve aims to pass inside every bid-ask range, and one stale quote cannot drag it far.
+
+- `ok` is `FALSE` when fewer than two strikes carry information, which is normal in the last minute. Pass `sd` to fit only the center then.
+- `crossed` means a strike's bid is above the ask of the same or a lower strike: a halt condition, not an opportunity.
+- `nu` sets the tails. `nu = "fit"` estimates it, but needs at least four informative strikes and is noisier. The center barely depends on it; the width does, so compare widths only at the same `nu`.
+
+`research/market_fit_history.R` runs it through a recorded event.
 
 ## Conventions
 
