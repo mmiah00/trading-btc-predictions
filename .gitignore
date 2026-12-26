@@ -8,3 +8,4 @@ PLAN.md
 *.o
 *.so
 ops.env
+docs/COMPLETE-PLAN.md
