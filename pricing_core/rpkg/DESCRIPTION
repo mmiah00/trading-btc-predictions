@@ -1,0 +1,11 @@
+Package: pricingcore
+Title: Settlement Pricing for KXBTCD Contracts
+Version: 0.1.0
+Authors@R: person("Project", "Maintainer", email = "maintainer@example.com", role = c("aut", "cre"))
+Description: R interface to the C++ pricing core shared with the live engine.
+License: file LICENSE
+Encoding: UTF-8
+Imports: Rcpp
+LinkingTo: Rcpp
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3

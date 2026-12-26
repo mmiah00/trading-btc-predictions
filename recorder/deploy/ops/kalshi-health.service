@@ -1,0 +1,13 @@
+[Unit]
+Description=Recorder health check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+EnvironmentFile=/home/azureuser/recorder/ops.env
+ExecStart=/home/azureuser/recorder/ops/health.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=90

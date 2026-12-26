@@ -1,0 +1,3 @@
+useDynLib(pricingcore, .registration = TRUE)
+importFrom(Rcpp, evalCpp)
+export(settlement_dist, prob_above, price_ladder, shape_cdf, ewma_variance, annual_vol, vol_to_var)

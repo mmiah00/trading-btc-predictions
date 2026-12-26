@@ -15,6 +15,17 @@ cmake -S . -B build -G Ninja && cmake --build build
 
 `deploy/deploy.sh <ip>` installs it on the server as a service. `deploy/pull.sh <ip>` copies finished files to this computer.
 
+## Alerts and archiving
+
+Two scheduled jobs run beside the recorder on the server:
+
+- **Health check**, every 2 minutes: recorder running, every feed fresh, clock synced, disk space left. It checks in with healthchecks.io, which messages you if a check fails twice in a row or the check-ins stop.
+- **Archive**, hourly: copies finished files to Azure Blob Storage, then deletes local copies older than 7 days, but only after confirming that Azure's copy has the same size and checksum.
+
+Copy `deploy/ops/ops.env.example` to `deploy/ops.env`, fill it in, then run `deploy/deploy_ops.sh <ip>`. To look at recent results on the server: `journalctl -u kalshi-health -u kalshi-archive -n 20 -o cat`.
+
+`pull.sh` only sees the last 7 days. Older files are in the storage account, under the same paths.
+
 ## Data format
 
 Files are `<stream>/<UTC date>/<stream>_<start time>.jsonl.zst`, one per stream per hour. Each line is

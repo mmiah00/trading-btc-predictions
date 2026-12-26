@@ -1,0 +1,10 @@
+[Unit]
+Description=Archive recorder files to Azure (schedule)
+
+[Timer]
+OnCalendar=*:12
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

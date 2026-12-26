@@ -4,3 +4,6 @@ data/
 *.key
 *:Zone.Identifier
 PLAN.md.cache/
+*.o
+*.so
+ops.env

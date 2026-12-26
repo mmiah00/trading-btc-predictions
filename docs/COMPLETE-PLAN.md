@@ -119,6 +119,13 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
 | 29 | Simulate order latency, keep a final holdout, log every model variant tried, and decompose each trade's profit. (P8; fixed scoring times are in Section 7.) | Protects against a lucky or unrealistic backtest. | Dec 25, 2026 |
 | 30 | Phase 1 has a pass/fail gate: the blend must beat the market out of sample. (P9) | "Compared with" allows a model that loses to move forward. | Dec 25, 2026 |
 | 31 | Every resting order carries an expiry, and post-fill fair value is measured before relying on maker orders. (P10) | Protects against a dead process and adverse selection. | Dec 25, 2026 |
+| 32 | The system runs continuously and unattended. The laptop is for research only; nothing that must keep running depends on it. | Kalshi's hourly events run around the clock, and unrecorded depth can't be recovered. | Dec 25, 2026 |
+| 33 | The recorder and the live engine are separate programs that restart independently. | A crash or update in one must not stop the other. | Dec 25, 2026 |
+| 34 | Health alerts go through an outside service that expects regular check-ins (a dead man's switch). | A server can't report its own failure. | Dec 25, 2026 |
+| 35 | Recordings are archived to cloud storage every hour. A local copy is deleted after 7 days, and only once the archived copy is confirmed identical. | The disk fills in about a month otherwise, and recordings can't be replaced. | Dec 25, 2026 |
+| 36 | The recorder stores compressed raw messages; a separate R step converts them to Parquet. Revises the storage detail in Decision 6. | Lighter on a small server, and Parquet can be rebuilt if the conversion changes. | Dec 25, 2026 |
+| 37 | When trading unattended, the engine fails safe: short order expiry, automatic halts, reconciliation with Kalshi at every start, and human approval to resume after a serious halt. | Nobody is watching when something goes wrong. | Dec 25, 2026 |
+| 38 | Models are refitted on a schedule. New parameters are used only if they pass fixed checks; otherwise the last good set stays in use. | An unattended bad fit would otherwise go straight into trading. | Dec 25, 2026 |
 
 ## 5. System architecture
 
@@ -148,6 +155,20 @@ An open-source project built for these markets (kalshibtc on GitHub) found its m
 ```
 
 **Recorder requirements.** Every message keeps the exchange timestamp and the local receive timestamp from a synced clock (Decision 17). The local book is periodically compared with a REST snapshot, allowing for timing differences, and mismatches are logged (Decision 22).
+
+### Continuous operation
+
+The system is designed to run for months without supervision (Decision 32). Running continuously does not mean trading continuously: the engine trades only when it finds an edge.
+
+| Need | Approach | Status |
+|---|---|---|
+| Survive crashes and reboots | Each program is a system service that restarts itself | Recorder: running |
+| Notice failures | Check every 2 minutes that the recorder is up, every feed is fresh, the clock is synced, and disk space is left; report to an outside dead man's switch | Built |
+| Never fill the disk | Hourly archive to cloud storage, then verified deletion after 7 days | Built |
+| Process data daily | Scheduled conversion to Parquet and a daily summary of gaps, disconnects, and volumes | To build |
+| Keep models current | Scheduled refit with checks before use (Decision 38) | To build |
+| Handle Kalshi downtime | Expect the Thursday 03:00–05:00 ET maintenance pause: no alerts, no open orders going in, full resync after | Alerts: built |
+| Update safely | Deploys restart one program at a time and avoid the minutes around each settlement | To build |
 
 ## 6. Model specification (v2)
 
@@ -345,6 +366,16 @@ After E1, priorities shift as described in Section 6.3: a go makes the center th
 
 **Order expiry:** set an expiration time on every resting order (confirm the current API field), so orders lapse even if the process or connection dies and the kill switch can't run (Decision 31).
 
+### Unattended trading
+
+These rules apply before the engine trades without someone watching (Decision 37):
+
+- **Orders lapse on their own.** Every resting order has a short expiry that the engine keeps renewing, so a dead server leaves nothing on the book for long.
+- **Reconcile first.** At every start, and daily, compare positions, open orders, and cash with Kalshi. Do not trade until they agree.
+- **Two kinds of halt.** Brief problems, such as a stale feed, clear by themselves once data is healthy. Serious ones, such as the daily loss stop, an unexplained balance difference, or repeated crashes, need human approval to resume.
+- **Independent stop.** The kill switch works even when the engine is hung, using a separate program.
+- **Separate keys.** The recorder keeps its read-only key. Only the engine holds a key that can trade.
+
 ## 9. Experiments
 
 These six experiments come from the Inspiration chat, combining a market microstructure course (MMM) and a crypto liquidity course (W). None has been tested yet. Each one drives a specific decision, and the run order below follows how much data and infrastructure each needs.
@@ -453,10 +484,10 @@ Specified in Section 6.8. Exchange disagreement is also tested as a Layer 1 inpu
 
 | Phase | Work | Exit gate |
 |---|---|---|
-| 0. Data collection | Recorder for all KXBTCD events (order books, trades, ticker, lifecycle, both index channels); constituent-exchange feeds; nanosecond receive timestamps, clock sync, and reaction-time measurement (E1 requirements); nightly backfill of settled markets including `expiration_value`; pricing core v0 and market-fit function; nowcast candidates; track A dataset and E5; E1 analysis | At least 2 weeks of continuous, gap-checked data with both timestamps; book checks against REST snapshots passing; tracking error measured for each candidate index source; E1 go/no-go recorded in the Decision Log |
+| 0. Data collection | Recorder for all KXBTCD events (order books, trades, ticker, lifecycle, both index channels); constituent-exchange feeds; nanosecond receive timestamps, clock sync, and reaction-time measurement (E1 requirements); alerts and archiving; nightly backfill of settled markets including `expiration_value`; pricing core v0 and market-fit function; nowcast candidates; track A dataset and E5; E1 analysis | At least 2 weeks of continuous, gap-checked data with both timestamps; book checks against REST snapshots passing; tracking error measured for each candidate index source; E1 go/no-go recorded in the Decision Log |
 | 1. Baseline model | Width forecasts and tail shape (Section 6.12); fixed blend and its edge test; E3 in shadow mode; E6 as a variant | Walk-forward calibration acceptable on tracks A and B, **and** the blend beats the market on out-of-sample log loss in at least one edge-map bucket fixed in advance, with an event-clustered confidence interval on the difference that excludes zero, confirmed on the holdout |
 | 2. Backtest | Full simulator with fills, fees, and risk rules; E2 estimates from recorded trades; E4; ML layer | Positive net edge with an event-clustered confidence interval above zero; holds across regimes |
-| 3. Paper / demo trading | Live engine run both ways: demo to test order handling, and a paper ledger on production data to judge performance; model tape logged; E2 mechanics checked on demo | At least 4 weeks; paper-ledger results consistent with the backtest |
+| 3. Paper / demo trading | Live engine run both ways: demo to test order handling, and a paper ledger on production data to judge performance; model tape logged; E2 mechanics checked on demo | At least 4 weeks running unattended; paper-ledger results consistent with the backtest; failure drills passed (killed engine, lost network, and server reboot, each with open orders) |
 | 4. Small live | Real money under hard limits | Results within the expected range; no operational incidents |
 | 5. Expand | Longer horizons (daily 5pm ladder), more strikes, possibly other assets | Each new slice repeats the gates |
 
@@ -465,8 +496,8 @@ Specified in Section 6.8. Exchange disagreement is also tested as a Layer 1 inpu
 ## 12. Open questions
 
 1. **BTC price source:** Kalshi relays the index (Section 3.2), which may remove the need for a separate license for live trading. The question is which combination of relayed index, direct CF Benchmarks feed, and in-house reconstruction gives the smallest tracking error (Section 6.5) and the earliest nowcast (E1).
-2. **Recorder timing:** the recorder is planned in C++, since R isn't well suited to a long-running, always-on WebSocket service. A scheduled R script that snapshots order books and trades over REST covers any gap before it is running (Decision 23).
-3. **Hosting:** default AWS us-east-2, next to Kalshi production (Section 3.4). Kalshi's lower-latency options (FIX, PrivateLink, VPC peering) matter only if E1 finds a tradable delay.
+2. **Recorder timing (resolved Dec 25, 2026):** the C++ recorder is running, so the R stopgap was not needed.
+3. **Hosting:** the recorder runs on Azure in North Central US (Illinois) on student credit, which is enough for recording. The server stops when the credit runs out, so a paid plan must be in place before then. AWS us-east-2, next to Kalshi production (Section 3.4), and Kalshi's lower-latency options (FIX, PrivateLink, VPC peering) matter only if E1 finds a tradable delay.
 4. **Capital and risk tolerance:** starting bankroll, loss limits.
 5. **Options-implied volatility:** whether to use Deribit, CME, or IBIT options data as an input.
 6. **The final 60 seconds:** the unified formula (Section 6.2) and the relayed running average cover the mechanics. What remains is measured tracking error inside the window and whether the shadow edge holds (E3).
@@ -477,6 +508,7 @@ Specified in Section 6.8. Exchange disagreement is also tested as a Layer 1 inpu
 11. **Missing index data:** the liquidity notes say Kalshi's crypto terms resolve strikes NO if data is unavailable at expiration. Confirm which terms govern KXBTCD.
 12. **Stale-exchange limit in BRTI:** 30 seconds (model framework) or 10 seconds (liquidity notes). Check the current CF Benchmarks methodology guide before building the reconstruction.
 13. **Tradeable events:** what share of hourly events have quotes good enough to trade in the starting slice? This sets how long the evaluation takes.
+14. **Settlement window:** Section 3.2 and the Layer 1 formula assume prints from T−59 to T. The first settlement checked (`KXBTCD-26DEC2522`, official value 49,506.96) instead matched T−60 to T−1, to the cent. Confirm on more events with `research/settlement_window.R`, then correct both sections. The pricing core has this as a setting.
 
 ## 13. Proposed repository layout
 

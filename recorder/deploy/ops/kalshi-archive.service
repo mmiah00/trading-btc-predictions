@@ -1,0 +1,13 @@
+[Unit]
+Description=Archive recorder files to Azure
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+EnvironmentFile=/home/azureuser/recorder/ops.env
+ExecStart=/home/azureuser/recorder/ops/archive.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3000
