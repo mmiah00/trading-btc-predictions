@@ -16,7 +16,7 @@ markets <- open_data("kalshi_market", dir) |> distinct(ticker, event_ticker, flo
   mutate(close = as.numeric(close_ts)) |> filter(startsWith(event_ticker, "KXBTCD-"), !is.na(floor_strike))
 seen <- open_data("kalshi_index_5hz", dir) |> summarise(a = min(recv_ns), b = max(recv_ns)) |> collect()
 events <- markets |> distinct(event_ticker, close) |>
-  filter(close - 300 > sec(seen$a), close + 5 < sec(seen$b), close < until) |> arrange(close)
+  filter(close - 300 > sec(seen$a), close - 2 < sec(seen$b), close < until) |> arrange(close)
 if (!nrow(events)) stop("no event in ", dir, " has been recorded through its close yet")
 results <- open_data("kalshi_lifecycle", dir) |> filter(event_type == "determined") |> distinct(ticker, result) |> collect()
 log <- open_data("recorder_event", dir) |> filter(kind %in% c("start", "stop", "disconnect", "gap", "rest_rtt_ns")) |>
