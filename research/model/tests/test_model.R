@@ -34,6 +34,25 @@ test_that("decisions follow the prediction, but only at a good price", {
   r <- decide(50000, .25, .27, 49950, 200); expect_false(r$buy && r$side == "NO")                                          # likely below, but NO costs too much
   h <- q(50150); expect_equal(sum(decide(k, h$b, h$a, 50000, 200, trust = 0)$buy), 0)
 })
+
+test_that("strikes near Kalshi's center are skipped, and the trade moves elsewhere or stops", {
+  k <- seq(49000, 51000, 100); q <- function(c) { p <- floor(100 * shape_cdf((c - k) / 200, 5)) / 100; list(b = ifelse(p <= 0, NA, p), a = pmin(p + .01, .99)) }
+  h <- q(50150); z <- (50150 - k) / 200; free <- decide(k, h$b, h$a, 50000, 200)
+  kept <- decide(k, h$b, h$a, 50000, 200, allowed = tradeable(z))
+  expect_true(abs(z[free$buy]) < .5)                                              # left alone, the best trade is near the money
+  expect_true(!any(kept$buy) || all(abs(z[kept$buy]) >= .5))                      # skipped, it is either elsewhere or nothing
+  expect_equal(sum(decide(k, h$b, h$a, 50000, 200, allowed = FALSE)$buy), 0)      # nothing allowed: no trade, e.g. when the fit fails
+  expect_equal(tradeable(c(-1, -.49, .49, .5, NA)), c(TRUE, FALSE, FALSE, TRUE, FALSE))
+  r <- decide(k, h$b, h$a, 50000, 200, trust = .4); expect_equal(r$p, r$mid + .4 * (r$model_yes - r$mid))
+})
+
+test_that("the trust fit finds a known weight", {
+  set.seed(2); n <- 40000; mid <- runif(n, .1, .9); model <- plogis(qlogis(mid) + rnorm(n, 0, .6))
+  truth <- mid + .4 * (model - mid); won <- as.numeric(runif(n) < truth)   # the true chance is 40% of the way to the model
+  expect_equal(fit_trust(won, model, mid - .005, mid + .005), .4, tolerance = .05)
+  won <- as.numeric(runif(n) < mid)                                        # now the mid is right and the model is noise
+  expect_lt(fit_trust(won, model, mid - .005, mid + .005), .05)
+})
 cat("ok\n")
 test_that("the width correction finds a known error and leaves a right width alone", {
   set.seed(5); n <- 6000; close <- as.numeric(as.POSIXct("2024-01-01 01:00", tz = "UTC")) + 3600 * seq_len(n); v <- 1e-5

@@ -48,6 +48,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/market_fit_history.R KXBTCD-26DEC2600`: the center, width, and volatility implied by Kalshi's prices through an event (`pricing_core/README.md`)
 - `Rscript research/settlement_window.R`: which 60 index values Kalshi's settlement uses
 - `Rscript research/e1/e1.R`: experiment E1, how fast Kalshi catches up after BTC moves (below)
+- `Rscript research/e7s/e7s.R`: experiment E7-S, whether exchange prices and order flow predict the index 1 to 60 seconds ahead (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -56,6 +57,7 @@ Converter tests: `Rscript research/convert/tests/test_decode.R`
 ```bash
 Rscript research/history/update.R       # get the latest history
 Rscript research/volatility/e5.R        # past forecasts, which the weekend correction is fitted on
+Rscript research/model/trust.R          # how much to trust the model against Kalshi (needs market_test_corrected.rds)
 Rscript research/model/fit.R            # fit the model; repeat about once a month
 Rscript research/model/predict.R        # predict the next hour and decide
 Rscript research/model/predict.R score  # how past decisions have done
@@ -66,9 +68,13 @@ Rscript research/model/predict.R score  # how past decisions have done
 - **Center:** BTC's current price. No direction signal has passed its test yet.
 - **Width:** the volatility forecast with volume (`har_volume`, below).
 - **Weekend correction:** on weekends BTC usually moves less than its volatility suggests, but sometimes much more, so weekend predictions get fatter tails. `Rscript research/model/calibrate.R` tests this on past months, each corrected using only earlier ones. It helped on weekends at every horizon and hurt slightly on weekdays, so weekdays are left alone.
-- **Decision:** buy when the model's chance is higher than the full cost, including the fee, by at least 1 cent. This gives the model full trust; how much it deserves is being measured, so treat the results as practice.
+- **Trust:** the chance used is Kalshi's mid plus 40% of the way to the model's chance. `trust.R` fits that weight on the Kalshi comparison, each month from earlier months only: it ranged from 0.38 to 0.67, and 0.40 on all nine months. Trusted this much, the model about ties Kalshi's mid on months it wasn't fitted on, instead of doing slightly worse.
+- **Skipped strikes:** strikes within half a Kalshi width of Kalshi's own center are not traded, because near the money only speed or a direction signal could give an edge, and neither has passed its test. If Kalshi's prices can't be fitted, or are crossed across strikes, nothing is traded.
+- **Decision:** buy when the trusted chance is higher than the full cost, including the fee, by at least 1 cent. On Kalshi's past prices this rule traded in about a quarter of hours and its profit was not clearly above or below zero, so treat the results as practice.
 
 `Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later.
+
+Every model input is listed in `registry/features.csv` with its exact definition and the rule it must pass, written down before it is tested (`registry/README.md`).
 
 ### Paper trading on the server
 
@@ -79,7 +85,7 @@ research/model/deploy/results.sh <server-ip>    # copy the decisions here and sc
 
 The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
 
-- After refitting the model, run `deploy.sh` again.
+- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart (version 3 added the trust weight and the skipped strikes).
 - To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
 - To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`
 - For an alert when decisions stop, make another healthchecks.io check (period 45 minutes, grace 60), and add `PAPER_PING_URL=...` to `recorder/deploy/ops.env`. Then run `recorder/deploy/deploy_ops.sh`.
@@ -103,6 +109,19 @@ How to read it:
 Not covered: the final minute (too few quotes to fit; that is E3), size beyond the best price, and breakdowns by time of day or book depth. Every row is saved to `data/e1/moves.rds` for those.
 
 Tests: `Rscript research/e1/tests/test_e1.R`
+
+## E7-S: the next 1 to 60 seconds
+
+`e7s/e7s.R` asks whether what the exchanges show right now predicts the CF index 1, 5, 10, 30 and 60 seconds later. Every second it uses only data received 0.1 seconds earlier or before, and compares each group of inputs (`registry/features.csv`, ids starting `s_`) with "the index stays where it is".
+
+- **Inputs:** `lead` is how far the exchanges' median price is from the last index value received; `flow` is buying minus selling; `depth` is the size waiting on each side of the book.
+- **Score:** the share of the index's moves explained (R²), on days the model wasn't fitted on, with intervals from resampling whole hours. Order flow passes only if it adds to `lead`.
+- **Slower system:** everything is repeated with inputs 1 second older, predicting the same moves.
+- **When it decides:** the test uses Dec 28 to Jan 10. Until those days are recorded it prints development results only, from earlier days. `--final` scores the held-out week (Jan 11 to 17) once.
+
+Each day's inputs are saved in `data/e7s/`, so reruns are quick. After changing an input, change `version` in `e7s/functions.R`.
+
+Tests: `Rscript research/e7s/tests/test_e7s.R`
 
 ## BTC history
 

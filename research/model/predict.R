@@ -24,7 +24,8 @@ if (identical(args[1], "score")) {
   cat(sprintf("\nHours covered: %d of %d. Settled within one width of the prediction: %.0f%% (a correct width gives about %.0f%%).\n",
               length(ev), hours, 100 * mean(d$inside, na.rm = TRUE), 100 * mean(inside_expected(d$nu[!is.na(d$inside)]))))
   # Both times of an hour bet on the same settlement, so they are reported apart and never added together.
-  # Each model version is reported apart too. Version 2 added the weekend correction.
+  # Each model version is reported apart too. Version 2 added the weekend correction; version 3 trusts the model
+  # partly (the trust column) and skips strikes near Kalshi's center.
   for (v in sort(unique(d$version))) for (w in unique(d$when)) { k <- d$version == v & d$when == w; t <- d$profit[k & !is.na(d$profit)]; n <- length(t)
     if (!any(k)) next
     cat(sprintf("version %d, %s before: %d decisions, %d trades", v, w, sum(k), n))
@@ -55,21 +56,30 @@ k <- k[order(k$floor_strike), ]; q <- function(x, empty) { v <- as.numeric(x); i
 left <- (close - as.numeric(Sys.time())) / 60
 cal <- if (is.null(model$calibration)) c(scale = 1, nu = o$nu) else calibration_for(model$calibration, left, close)[1, ]
 center <- spot; width <- spot * sqrt(var) * cal[["scale"]]; nu <- cal[["nu"]]
-d <- decide(k$floor_strike, q(k$yes_bid_dollars, 0), q(k$yes_ask_dollars, 1), center, width, nu = nu)
-kf <- fit_ladder(d$strike, d$bid, d$ask, nu = o$nu)
+bid <- q(k$yes_bid_dollars, 0); ask <- q(k$yes_ask_dollars, 1)
+# Kalshi's own center and width. Strikes near its center are not traded until a speed or direction test passes (Decision 4),
+# and quotes crossed across strikes stop trading altogether (Decision 35).
+kf <- fit_ladder(k$floor_strike, bid, ask, nu = o$nu); fitted <- isTRUE(kf$ok) && !isTRUE(kf$crossed)
+z <- if (fitted) (kf$mean - k$floor_strike) / kf$sd else rep(NA_real_, nrow(k))
+trust <- if (is.null(model$trust)) 1 else model$trust
+d <- decide(k$floor_strike, bid, ask, center, width, trust = trust, nu = nu, allowed = tradeable(z)); d$near <- !tradeable(z)
 
 cat(sprintf("%s, %.0f minutes left. BTC is %s.\n", k$event_ticker[1], left, usd(spot)))
 cat(sprintf("Prediction: %s, give or take %s%s.", usd(center), usd(width), if (nu < o$nu - .01) ", with weekend tails" else ""))
-cat(if (isTRUE(kf$ok)) sprintf("   Kalshi implies: %s, give or take %s.\n\n", usd(kf$mean), usd(kf$sd)) else "\n\n")
+cat(if (isTRUE(kf$ok)) sprintf("   Kalshi implies: %s, give or take %s.\n", usd(kf$mean), usd(kf$sd)) else "\n")
+if (!fitted) cat(if (isTRUE(kf$crossed)) "Kalshi's quotes are crossed across strikes, so nothing is traded this time.\n" else "Kalshi's prices could not be fitted, so nothing is traded this time.\n")
+cat(sprintf("Trust in the model against Kalshi's price: %.0f%%. Strikes within %.1f of Kalshi's widths of its center are not traded.\n\n", 100 * trust, o$near))
 show <- d[order(abs(d$strike - center))[seq_len(min(10, nrow(d)))], ]; show <- rbind(show, d[d$buy & !d$strike %in% show$strike, ]); show <- show[order(show$strike), ]
-print(data.frame(above = usd(show$strike + .01), chance = sprintf("%.0f%%", 100 * show$model_yes), kalshi_bid = cents(show$bid), kalshi_ask = cents(show$ask),
-                 best_side = show$side, edge = cents(show$edge), decision = ifelse(show$buy, paste("BUY", show$side), "")), row.names = FALSE)
+print(data.frame(above = usd(show$strike + .01), model = sprintf("%.0f%%", 100 * show$model_yes), trusted = sprintf("%.0f%%", 100 * show$p), kalshi_bid = cents(show$bid),
+                 kalshi_ask = cents(show$ask), best_side = show$side, edge = cents(show$edge),
+                 decision = ifelse(show$buy, paste("BUY", show$side), ifelse(show$near, "near the money", ""))), row.names = FALSE)
 b <- d[d$buy, ]; none <- !nrow(b)
 cat(if (none) "\nDecision: don't buy. No contract is worth its price.\n" else
-  sprintf("\nDecision (paper only): buy %s on \"above %s\" at %s including the fee. The model gives it %.0f%%.\n", b$side, usd(b$strike + .01), cents(b$cost), 100 * b$p_win))
+  sprintf("\nDecision (paper only): buy %s on \"above %s\" at %s including the fee. Trusting the model %.0f%%, it gives it %.0f%%.\n", b$side, usd(b$strike + .01), cents(b$cost), 100 * trust, 100 * b$p_win))
 row <- data.frame(made = round(now), event = k$event_ticker[1], close, minutes_left = round(left, 1), spot = round(spot, 2), center = round(center, 2), width = round(width, 2),
                   kalshi_center = round(kf$mean, 2), kalshi_width = round(kf$sd, 2), side = if (none) "" else b$side, strike = if (none) NA else b$strike,
-                  cost = if (none) NA else round(b$cost, 4), p_win = if (none) NA else round(b$p_win, 4), nu = round(nu, 3), version = if (is.null(model$version)) 1 else model$version)
+                  cost = if (none) NA else round(b$cost, 4), p_win = if (none) NA else round(b$p_win, 4), nu = round(nu, 3), version = if (is.null(model$version)) 1 else model$version,
+                  trust = round(trust, 3), kalshi_z = if (none) NA else round(z[d$buy], 2))
 # Older files lack the newer columns; add them as empty so every decision stays in one file.
 if (file.exists(log_file) && !identical(names(read.csv(log_file, nrows = 1)), names(row))) {
   old <- read.csv(log_file); write.csv(bind_rows(old, row[0, ])[, names(row)], log_file, row.names = FALSE)

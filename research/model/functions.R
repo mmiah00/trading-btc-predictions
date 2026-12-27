@@ -2,7 +2,8 @@
 source("research/history/history.R"); source("research/volatility/functions.R")
 suppressMessages(library(pricingcore))
 model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.01, contracts = 100, min_cost = 0.05, max_cost = 0.95,
-                       holdout = "2026-11-01", train_months = 12)
+                       holdout = "2026-11-01", train_months = 12,
+                       near = 0.5)   # strikes closer than this many Kalshi widths are not traded until a speed or direction test passes (Decision 4)
 fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
 
 # Direction inputs, fixed before testing. All are known at the moment of the forecast.
@@ -48,16 +49,31 @@ shifted_score <- function(d, shift, nu = model_settings$nu) log_score(d$settle, 
 
 # Chooses what to buy, if anything. A strike is worth buying when our probability beats its full cost by the buffer.
 # trust moves our probability toward Kalshi's. All strikes are the same bet, so at most one is chosen.
-decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings, nu = o$nu) {
-  d <- tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, nu), mid = (coalesce(bid, 0) + coalesce(ask, 1)) / 2)
-  p <- d$mid + trust * (d$model_yes - d$mid)
-  yes <- ask + fee(ask, o$contracts); no <- 1 - bid + fee(bid, o$contracts)
-  up <- coalesce(p - yes, -Inf) > coalesce(1 - p - no, -Inf)
-  d$side <- ifelse(up, "YES", "NO"); d$cost <- ifelse(up, yes, no); d$p_win <- ifelse(up, p, 1 - p); d$edge <- d$p_win - d$cost
-  ok <- !is.na(d$edge) & d$edge > o$buffer & d$cost >= o$min_cost & d$cost <= o$max_cost
+# Chooses at most one contract to buy, since all strikes in an hour are one bet on BTC.
+#   d: strike, bid, ask (YES prices in dollars; NA where a side is empty) and model_yes, the model's chance of ending above.
+#   trust: how far to move from Kalshi's mid toward the model, p = mid + trust * (model - mid) (Decision 50).
+#   allowed: strikes that may be traded.
+pick_trade <- function(d, trust = 1, allowed = TRUE, o = model_settings) {
+  d$mid <- (coalesce(d$bid, 0) + coalesce(d$ask, 1)) / 2; d$p <- d$mid + trust * (d$model_yes - d$mid)
+  yes <- d$ask + fee(d$ask, o$contracts); no <- 1 - d$bid + fee(d$bid, o$contracts)
+  up <- coalesce(d$p - yes, -Inf) > coalesce(1 - d$p - no, -Inf)
+  d$side <- ifelse(up, "YES", "NO"); d$cost <- ifelse(up, yes, no); d$p_win <- ifelse(up, d$p, 1 - d$p); d$edge <- d$p_win - d$cost
+  ok <- !is.na(d$edge) & d$edge > o$buffer & d$cost >= o$min_cost & d$cost <= o$max_cost & rep_len(allowed, nrow(d))
   growth <- ifelse(ok, d$p_win * log(d$p_win / d$cost) + (1 - d$p_win) * log((1 - d$p_win) / (1 - d$cost)), -Inf)
   d$buy <- ok & seq_along(ok) == which.max(growth)
   d
+}
+decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings, nu = o$nu, allowed = TRUE)
+  pick_trade(tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, nu)), trust, allowed, o)
+
+# Strikes far enough from Kalshi's own center to trade, in Kalshi's widths (Decision 4). Unknown distance: not allowed.
+tradeable <- function(z, o = model_settings) is.finite(z) & abs(z) >= o$near
+
+# The trust weight with the lowest log loss, for p = mid + w * (model - mid) with w from 0 to 1.
+fit_trust <- function(won, model_yes, bid, ask) {
+  mid <- (coalesce(bid, 0) + coalesce(ask, 1)) / 2; k <- is.finite(model_yes) & is.finite(won)
+  loss <- function(w) { p <- pmin(pmax(mid[k] + w * (model_yes[k] - mid[k]), 0.001), 0.999); -mean(won[k] * log(p) + (1 - won[k]) * log(1 - p)) }
+  optimize(loss, c(0, 1))$minimum
 }
 
 # Variance from now to `close`, from the saved model and recent minutes. The model is fitted for 60, 30, 15, and

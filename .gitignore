@@ -8,4 +8,5 @@ PLAN.md
 *.o
 *.so
 ops.env
-docs/COMPLETE-PLAN.md
+docs/COMPLETE-PLAN*.md
+docs/TRADING-MECHANISM.md
