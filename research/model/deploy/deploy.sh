@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../../.."
 [[ -s data/history/model.rds ]] || { echo "Run research/model/fit.R first"; exit 1; }
 key=~/.ssh/kalshi-recorder.pem; host=azureuser@$ip
 files=(research/history/sources.R research/history/history.R research/volatility/functions.R research/model/functions.R
-       research/model/predict.R data/history/model.rds pricing_core/include pricing_core/rpkg)
+       research/model/predict.R research/calendar/calendar.R research/calendar/releases.csv research/nowcast/live.R data/history/model.rds pricing_core/include pricing_core/rpkg)
 echo "--- copying files"
 ssh -i "$key" "$host" 'mkdir -p ~/paper/incoming'
 rsync -aR --delete --exclude='*.o' --exclude='*.so' --exclude=tests -e "ssh -i $key" "${files[@]}" "$host:paper/incoming/"

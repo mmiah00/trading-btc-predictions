@@ -2,7 +2,8 @@
 # Everything a forecast uses is known at the moment it is made; fitted parts use only earlier months.
 suppressMessages(library(dplyr))
 vol_settings <- list(left = c(60, 30, 15, 5), lags = c(5, 15, 60, 1440, 10080), season_days = 365, nu = 5,
-                     floor_rv = 1e-10, floor_vol = 1e-3, train_months = 12)
+                     floor_rv = 1e-10, floor_vol = 1e-3, train_months = 12,
+                     release_minutes = 15, release_min_n = 6, ordinary_days = 20)   # w_release, fixed before testing
 
 # Position in the New York week, as one of 3 x 288 five-minute slots (weekday, Saturday, Sunday).
 # New York time, because US data releases and market hours follow it through clock changes.
@@ -65,13 +66,22 @@ predict_ls <- function(b, x) drop(cbind(1, x) %*% b)
 #   har_season      the same after removing the usual pattern by time of day (the "calendar clock")
 #   har_volume      har_season plus forecast trading volume (E5, nested test)
 #   volume_clock    forecast volume times forecast variance per BTC traded (E5, full version)
-forecast_all <- function(m, d, o = vol_settings) {
+#   releases        optional, from load_releases(): adds the release multiplier J
+#   j_inputs        TRUE (w_release): recent variance inputs are divided by J too. FALSE (w_release_v2): only by the
+#                   seasonal factor, so a release that just happened still raises the forecast
+#   jump            FALSE (w_season_v2): release windows are only left out of the seasonal factor, with no J
+forecast_all <- function(m, d, o = vol_settings, releases = NULL, j_inputs = FALSE, jump = TRUE) {
   b <- vol_basics(m, d, o); d <- b$d
   for (v in c("har", "har_season", "har_volume", "volume_clock")) d[[v]] <- NA_real_
   month <- format(as.POSIXct(d$close - 1, origin = "1970-01-01", tz = "UTC"), "%Y-%m")
+  rw <- if (!is.null(releases)) release_windows(b, releases, o)
   for (mo in unique(month)[-seq_len(o$train_months)]) {
     from <- as.numeric(as.POSIXct(paste0(mo, "-01"), tz = "UTC"))
-    season <- vol_season(b, from, o); x <- vol_features(b, season, o)
+    if (is.null(rw)) { season <- vol_season(b, from, o); x <- vol_features(b, season, o) } else {
+      season <- vol_season(b, from, o, skip = rw$minutes)
+      jm <- if (jump) release_multiplier(rw, fit_jump(rw, from, o), length(b$r2), o) else 1
+      x <- vol_features(b, season, o, jm, j_inputs)
+    }
     fit <- vol_fit(x, d, which(d$close <= from), o); te <- which(month == mo)
     p <- vol_apply(fit, x, d, te)
     for (v in names(p)) d[[v]][te] <- p[[v]]
@@ -90,17 +100,22 @@ vol_basics <- function(m, d, o = vol_settings) {
   d$ewma <- pmax(as.numeric(ew)[d$now], o$floor_rv) * d$weights
   list(d = d, r2 = r2, vol = vol, start = m$start, slot = season_slot(m$start), day = m$start %/% 86400)
 }
-vol_season <- function(b, from, o = vol_settings) {
+# `skip`: minutes left out of the variance pattern, such as release windows (Decision 29).
+vol_season <- function(b, from, o = vol_settings, skip = NULL) {
   past <- which(b$start < from & b$start >= from - o$season_days * 86400)
-  list(var = fit_season(b$r2[past], b$slot[past], b$day[past]), vol = fit_season(b$vol[past], b$slot[past], b$day[past]))
+  r2 <- b$r2; if (!is.null(skip)) r2[skip] <- NA
+  list(var = fit_season(r2[past], b$slot[past], b$day[past]), vol = fit_season(b$vol[past], b$slot[past], b$day[past]))
 }
 # Inputs and targets for each checkpoint. The w_ terms are known ahead, since they come only from the calendar.
-vol_features <- function(b, season, o = vol_settings) {
-  d <- b$d; s_var <- season$var[b$slot]; s_vol <- season$vol[b$slot]
+#   jmult: the release multiplier J for each minute (1 outside release windows). It always shapes the time ahead;
+#   j_inputs: whether past variance is divided by it too.
+vol_features <- function(b, season, o = vol_settings, jmult = 1, j_inputs = TRUE) {
+  d <- b$d; s_var <- season$var[b$slot] * jmult; s_vol <- season$vol[b$slot]
+  s_in <- if (j_inputs) s_var else season$var[b$slot]
   lagged <- function(x, floor) { cs <- cums(x); matrix(sapply(o$lags, function(n) log(pmax(window_sum(cs, d$now, n) / n, floor))), nrow(d)) }
   w_var <- remaining(cums(s_var), d); w_vol <- remaining(cums(s_vol), d)
   raw <- lagged(b$r2, o$floor_rv)
-  list(raw = raw, var = lagged(b$r2 / s_var, o$floor_rv), vol = lagged(b$vol / s_vol, o$floor_vol), per_btc = raw - lagged(b$vol, o$floor_vol),
+  list(raw = raw, var = lagged(b$r2 / s_in, o$floor_rv), vol = lagged(b$vol / s_vol, o$floor_vol), per_btc = raw - lagged(b$vol, o$floor_vol),
        w_var = w_var, w_vol = w_vol, y_raw = log(pmax(d$actual / d$weights, o$floor_rv)), y_var = log(pmax(d$actual / w_var, o$floor_rv)),
        y_vol = log(pmax(remaining(cums(b$vol), d) / w_vol, o$floor_vol)), y_act = log(pmax(d$actual, o$floor_rv)))
 }
@@ -139,4 +154,59 @@ by_week <- function(x, close, draws = 2000) {
   ok <- is.finite(x); w <- close[ok] %/% (7 * 86400); s <- tapply(x[ok], w, sum); n <- tapply(x[ok], w, length)
   set.seed(1); b <- replicate(draws, { i <- sample.int(length(s), replace = TRUE); sum(s[i]) / sum(n[i]) })
   c(mean = sum(s) / sum(n), low = unname(quantile(b, .025)), high = unname(quantile(b, .975)))
+}
+
+# ---- Scheduled releases (w_release, Decision 29) ----
+
+# Each past release's minutes, and how much more BTC moved in each than at the same clock minute on ordinary weekdays.
+#   releases: load_releases(). Returns the release table with its minute rows, the ratios (one row per release,
+#   one column per minute from the release), and every minute inside a release window.
+release_windows <- function(b, releases, o = vol_settings) {
+  k <- 0:(o$release_minutes - 1); row <- match(releases$time, b$start); x <- releases[!is.na(row), ]; row <- row[!is.na(row)]
+  busy <- unique(releases$date); n <- length(b$r2)
+  ratio <- t(vapply(seq_along(row), function(j) {
+    back <- same_clock_before(x$date[j], x$time_et[j], busy, 2 * o$ordinary_days); back <- head(match(back, b$start), o$ordinary_days)
+    back <- back[!is.na(back)]
+    now <- b$r2[pmin(row[j] + k, n)]
+    usual <- vapply(k, function(i) mean(b$r2[back + i], na.rm = TRUE), 0)
+    ifelse(length(back) >= o$ordinary_days / 2 & usual > 0, now / usual, NA)
+  }, numeric(length(k))))
+  minutes <- sort(unique(as.vector(outer(row, k, "+")))); minutes <- minutes[minutes <= n]
+  list(releases = x, row = row, ratio = ratio, minutes = minutes)
+}
+
+# For each minute in `start`: is it on a weekday without a release, within one 5-minute slot of a release window's
+# New York clock time (8:25 to 8:50 and 13:55 to 14:50 ET)? Those are the minutes where leaving release windows out of
+# the seasonal factor changes ordinary days (w_season_v2); the factor is smoothed over neighboring slots.
+release_clock <- function(start, releases, o = vol_settings) {
+  ny <- as.POSIXlt(as.POSIXct(start, origin = "1970-01-01", tz = "UTC"), tz = "America/New_York")
+  clock <- ny$hour * 60 + ny$min
+  at <- vapply(strsplit(unique(releases$time_et), ":"), function(x) 60 * as.numeric(x[1]) + as.numeric(x[2]), 0)
+  near <- Reduce(`|`, lapply(at, function(a) clock >= a - 5 & clock < a + o$release_minutes + 5), FALSE)
+  near & ny$wday %in% 1:5 & !(format(ny, "%Y-%m-%d") %in% releases$date)
+}
+
+# The same New York clock time on earlier weekdays without a release, newest first, in seconds since 1970.
+same_clock_before <- function(date, time_et, busy, days) {
+  d <- as.Date(date) - seq_len(days); d <- d[!(format(d, "%u") %in% c("6", "7")) & !(format(d) %in% busy)]
+  as.numeric(as.POSIXct(paste(d, time_et), format = "%Y-%m-%d %H:%M", tz = "America/New_York"))
+}
+
+# J for each release type and minute, from releases whose window ended before `from`. 1 until there are enough.
+fit_jump <- function(rw, from, o = vol_settings) {
+  done <- rw$releases$time + o$release_minutes * 60 <= from
+  types <- unique(rw$releases$release)
+  setNames(lapply(types, function(ty) {
+    k <- done & rw$releases$release == ty & rowSums(is.na(rw$ratio)) == 0
+    if (sum(k) < o$release_min_n) return(rep(1, o$release_minutes))
+    pmax(colMeans(rw$ratio[k, , drop = FALSE]), 1)
+  }), types)
+}
+
+# The multiplier for every minute: J inside each release window (past and scheduled), 1 elsewhere.
+release_multiplier <- function(rw, jump, n, o = vol_settings) {
+  j <- rep(1, n)
+  for (i in seq_along(rw$row)) { at <- rw$row[i] + 0:(o$release_minutes - 1); ok <- at <= n
+    j[at[ok]] <- pmax(j[at[ok]], jump[[rw$releases$release[i]]][ok]) }
+  j
 }

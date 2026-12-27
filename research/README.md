@@ -5,9 +5,19 @@ Run everything from the project root. Needs `install.packages(c("arrow", "Rcpp",
 ## Get new data into R
 
 ```bash
+research/coverage/update.sh <server-ip>       # all three steps below; run it at least once a week
+```
+
+```bash
 recorder/deploy/pull.sh <server-ip>           # copy finished files from the server
 Rscript research/convert/convert.R            # convert new files to data/parquet
+Rscript research/coverage/coverage.R          # which hours are complete (saved to data/coverage_hours.csv)
+./recorder/build/verify data/raw              # rebuild Kalshi's books and compare them with REST snapshots (about 1 minute per day recorded)
 ```
+
+The server keeps raw files for 21 days after archiving them, so pull at least every two weeks or the files are only in cloud storage.
+
+An hour is **complete** when Kalshi's index has at least 3,590 of its 3,600 one-second values and all 60 that the settlement averages, neither index channel is silent for more than 5 seconds, Kalshi's ticker for more than 30, and Coinbase's and Bitstamp's quotes for more than 60, and the clock is within 1 ms. `all_venues` also asks it of the other five exchanges. Hours in Kalshi's Thursday pause (3 to 5 a.m. New York time) are set aside. The plan's Phase 0 gate needs two weeks of complete hours in a row. Tests: `Rscript research/coverage/tests/test_coverage.R`
 
 ```r
 source("research/load.R"); library(dplyr)
@@ -49,6 +59,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/settlement_window.R`: which 60 index values Kalshi's settlement uses (T−60 to T−1 on all 39 events checked)
 - `Rscript research/e1/e1.R`: experiment E1, how fast Kalshi catches up after BTC moves (below)
 - `Rscript research/e7s/e7s.R`: experiment E7-S, whether exchange prices and order flow predict the index 1 to 60 seconds ahead (below)
+- `Rscript research/nowcast/nowcast.R`: which live price is closest to Kalshi's index right now (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -65,11 +76,12 @@ Rscript research/model/predict.R score  # how past decisions have done
 
 `predict.R` works from 60 to 5 minutes before the hour. It predicts the settlement price as a range, gives the chance of ending above each strike, and picks at most one strike to buy, because all strikes in an hour are the same bet on BTC. It **never places an order**: each decision is saved to `data/paper_trades.csv`.
 
-- **Center:** BTC's current price. No direction signal has passed its test yet.
+- **Center:** Kalshi's index as relayed by Kalshi, read from the recorder's newest file (`nowcast/live.R`). If that isn't readable or is more than 10 seconds old, as on a laptop, the average of Coinbase and Bitstamp is used instead, and the log says which (`center_source`). No direction signal has passed its test yet, so the center doesn't move.
 - **Width:** the volatility forecast with volume (`har_volume`, below).
 - **Weekend correction:** on weekends BTC usually moves less than its volatility suggests, but sometimes much more, so weekend predictions get fatter tails. `Rscript research/model/calibrate.R` tests this on past months, each corrected using only earlier ones. It helped on weekends at every horizon and hurt slightly on weekdays, so weekdays are left alone.
 - **Trust:** the chance used is Kalshi's mid plus 40% of the way to the model's chance. `trust.R` fits that weight on the Kalshi comparison, each month from earlier months only: it ranged from 0.38 to 0.67, and 0.40 on all nine months. Trusted this much, the model about ties Kalshi's mid on months it wasn't fitted on, instead of doing slightly worse.
 - **Skipped strikes:** strikes within half a Kalshi width of Kalshi's own center are not traded, because near the money only speed or a direction signal could give an edge, and neither has passed its test. If Kalshi's prices can't be fitted, or are crossed across strikes, nothing is traded.
+- **Release hours:** no trade in an hour that contains a CPI report, a jobs report, or an FOMC statement or press conference (`calendar/releases.csv`). BTC moves 6 to 30 times more than usual in the 5 minutes after these, and the volatility forecast doesn't know that yet (see E5 below).
 - **Decision:** buy when the trusted chance is higher than the full cost of one contract, including the fee, by at least 1 cent.
 - **How many:** sized for a $25 account (`bankroll` in `model/functions.R`): a quarter of the Kelly stake, rounded to whole contracts, with at most $1 at risk on one event. Most trades are one to three contracts. Kalshi rounds the fee up to the cent on each order, which costs small orders more per contract.
 - **On past prices:** with $25, this traded in about one hour in six. Over six months it made +$6.34 deciding 30 minutes before and −$2.63 deciding 15 minutes before, and neither is clearly different from zero. The worst day lost $0.93. Treat the results as practice.
@@ -87,7 +99,8 @@ research/model/deploy/results.sh <server-ip>    # copy the decisions here and sc
 
 The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
 
-- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing).
+- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 added the relayed-index center and the skipped release hours).
+- The release calendar runs to December 2027. From 45 days before it ends, each decision prints a warning; add the next year's dates to `calendar/releases.csv` and run `deploy.sh` again.
 - To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
 - To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`
 - For an alert when decisions stop, make another healthchecks.io check (period 45 minutes, grace 60), and add `PAPER_PING_URL=...` to `recorder/deploy/ops.env`. Then run `recorder/deploy/deploy_ops.sh`.
@@ -166,4 +179,22 @@ Results stop at November 1, 2026. The later weeks are for one last check, after 
 
 These scores compare models with each other. They say nothing yet about beating Kalshi's prices.
 
-Tests: `Rscript research/volatility/tests/test_volatility.R`
+### Release hours
+
+`calendar/releases.csv` lists every CPI report, jobs report, FOMC statement, and FOMC press conference from 2022 to 2027, with times in New York time (from the BLS and Federal Reserve schedules). `Rscript research/calendar/check.R` checks the dates against BTC itself: in the 5 minutes after a release, BTC moved more than on the 20 previous ordinary weekdays at the same clock time by a median of 30× for CPI, 15× for jobs, 15× for the FOMC statement, and 6× for the press conference. The day before and the day after look ordinary.
+
+`Rscript research/volatility/releases.R` tests widening the forecast before each release by how much past releases of the same kind moved BTC (`w_release` in the registry). Both versions tried failed their rule. Across release hours the width was far closer to right (outcomes beyond 2 widths fell from 19% to 3%), but it overshot for FOMC and CPI, and the overall gain was not clearly above zero. So release hours are skipped instead of traded with a wider forecast.
+
+Tests: `Rscript research/volatility/tests/test_volatility.R`, `Rscript research/calendar/tests/test_calendar.R`
+
+## Nowcast: where the index is now
+
+The settlement is an average of Kalshi's index, but that index is computed from exchanges we can't all see. `nowcast.R` compares live prices with the index at the same moment, over 39 hours of recordings:
+
+| Source | Average error | Typical error | Within $5 |
+|---|---|---|---|
+| Kalshi's relayed index | −$0.04 | $1.59 | 98% |
+| Coinbase and Bitstamp average | +$1.89 | $3.52 | 80% |
+| Median of all exchanges recorded | +$1.81 | $3.56 | |
+
+Kalshi's own relay is far closer, so the model centers on it. The exchange average runs about $2 high, mainly because Bitstamp and Coinbase trade above the index; on the settlement average that is about 0.4 basis points.

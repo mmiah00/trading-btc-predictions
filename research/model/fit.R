@@ -12,8 +12,9 @@ calibration <- fit_calibration(past)
 # How much to trust the model against Kalshi's prices, from research/model/trust.R.
 trust_file <- file.path(dir, "trust.rds"); if (!file.exists(trust_file)) stop("run research/model/trust.R first")
 trust <- readRDS(trust_file)
-# Version 2 added the weekend correction; version 3 the trust weight and skipping strikes near Kalshi's center.
-saveRDS(list(season = season, vol = vol_fit(x, b$d, seq_len(nrow(b$d))), calibration = calibration, trust = trust$w, fitted_to = end, version = 3), file.path(dir, "model.rds"))
+# Version 2 added the weekend correction; version 3 the trust weight and skipping strikes near Kalshi's center;
+# version 4 the relayed index as the center and skipping hours with a scheduled release (both in predict.R).
+saveRDS(list(season = season, vol = vol_fit(x, b$d, seq_len(nrow(b$d))), calibration = calibration, trust = trust$w, fitted_to = end, version = 4), file.path(dir, "model.rds"))
 cat(sprintf("trust in the model against Kalshi's price: %.2f (fitted on %s to %s)\n", trust$w, trust$from, trust$to))
 print(calibration[calibration$type == "weekend", ], row.names = FALSE)
 cat("model saved, fitted on data to", format(as.POSIXct(end, origin = "1970-01-01", tz = "UTC")), "UTC\n")
