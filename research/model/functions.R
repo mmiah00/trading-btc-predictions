@@ -1,9 +1,12 @@
 # The full prediction: where BTC will settle (center), how uncertain that is (width), and whether to buy.
 source("research/history/history.R"); source("research/volatility/functions.R")
 suppressMessages(library(pricingcore))
-model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.01, contracts = 100, min_cost = 0.05, max_cost = 0.95,
+model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.01, min_cost = 0.05, max_cost = 0.95,
                        holdout = "2026-11-01", train_months = 12,
-                       near = 0.5)   # strikes closer than this many Kalshi widths are not traded until a speed or direction test passes (Decision 4)
+                       near = 0.5,         # strikes closer than this many Kalshi widths are not traded until a speed or direction test passes (Decision 4)
+                       bankroll = 25,      # dollars in the account (Decision 69)
+                       kelly = 0.25,       # share of the Kelly stake (Section 12)
+                       event_cap = 0.04)   # most that can be lost on one event, as a share of the bankroll: $1 of $25
 fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
 
 # Direction inputs, fixed before testing. All are known at the moment of the forecast.
@@ -47,21 +50,33 @@ walk_direction <- function(x, d, columns = colnames(x), o = model_settings) {
 }
 shifted_score <- function(d, shift, nu = model_settings$nu) log_score(d$settle, d$spot * exp(shift * sqrt(d$var)), d$var, nu)
 
-# Chooses what to buy, if anything. A strike is worth buying when our probability beats its full cost by the buffer.
-# trust moves our probability toward Kalshi's. All strikes are the same bet, so at most one is chosen.
-# Chooses at most one contract to buy, since all strikes in an hour are one bet on BTC.
+# Chooses what to buy, if anything, and how many. A strike is worth buying when our probability beats its full cost
+# by the buffer. All strikes in an hour are one bet on BTC, so at most one is chosen.
 #   d: strike, bid, ask (YES prices in dollars; NA where a side is empty) and model_yes, the model's chance of ending above.
 #   trust: how far to move from Kalshi's mid toward the model, p = mid + trust * (model - mid) (Decision 50).
 #   allowed: strikes that may be traded.
-pick_trade <- function(d, trust = 1, allowed = TRUE, o = model_settings) {
+# Kalshi rounds the fee up to the cent on each order, so one contract pays the most per contract. The choice is made at
+# that cost; with more contracts the fee is spread thinner, and `cost` is then the cost per contract for the number bought.
+pick_trade <- function(d, trust = 1, allowed = TRUE, o = model_settings, bankroll = o$bankroll) {
   d$mid <- (coalesce(d$bid, 0) + coalesce(d$ask, 1)) / 2; d$p <- d$mid + trust * (d$model_yes - d$mid)
-  yes <- d$ask + fee(d$ask, o$contracts); no <- 1 - d$bid + fee(d$bid, o$contracts)
+  yes <- d$ask + fee(d$ask, 1); no <- 1 - d$bid + fee(d$bid, 1)
   up <- coalesce(d$p - yes, -Inf) > coalesce(1 - d$p - no, -Inf)
   d$side <- ifelse(up, "YES", "NO"); d$cost <- ifelse(up, yes, no); d$p_win <- ifelse(up, d$p, 1 - d$p); d$edge <- d$p_win - d$cost
   ok <- !is.na(d$edge) & d$edge > o$buffer & d$cost >= o$min_cost & d$cost <= o$max_cost & rep_len(allowed, nrow(d))
   growth <- ifelse(ok, d$p_win * log(d$p_win / d$cost) + (1 - d$p_win) * log((1 - d$p_win) / (1 - d$cost)), -Inf)
-  d$buy <- ok & seq_along(ok) == which.max(growth)
+  best <- ok & seq_along(ok) == which.max(growth)
+  d$contracts <- ifelse(best, size_trade(d$p_win, d$cost, bankroll, o), 0); d$buy <- d$contracts > 0
+  price <- ifelse(up, d$ask, 1 - d$bid)
+  d$cost <- ifelse(d$buy, price + fee(price, pmax(d$contracts, 1)), d$cost); d$edge <- d$p_win - d$cost
   d
+}
+
+# How many contracts: a quarter of the Kelly stake, rounded to the nearest whole contract, and never more than event_cap
+# of the bankroll at risk (Section 12). Rounding up from half a contract means a single contract can be up to half Kelly.
+#   cost: per contract, including the fee for one contract.
+size_trade <- function(p_win, cost, bankroll = o$bankroll, o = model_settings) {
+  stake <- bankroll * o$kelly * (p_win - cost) / (1 - cost)
+  pmax(0, pmin(round(stake / cost), floor(bankroll * o$event_cap / cost)))
 }
 decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings, nu = o$nu, allowed = TRUE)
   pick_trade(tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, nu)), trust, allowed, o)

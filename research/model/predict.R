@@ -16,20 +16,23 @@ if (identical(args[1], "score")) {
     if (NROW(m)) return(suppressWarnings(as.numeric(m$expiration_value[1]))) }; NA_real_ }
   ev <- unique(d$event); d$settled <- vapply(ev, value, 0)[match(d$event, ev)]
   d$profit <- ifelse(d$side == "", NA, as.numeric((d$settled > d$strike) == (d$side == "YES")) - d$cost)
+  if (is.null(d$contracts)) d$contracts <- NA; d$contracts[is.na(d$contracts) & !is.na(d$profit)] <- 1   # before version 3: one contract
+  d$dollars <- d$profit * d$contracts
   d$when <- ifelse(d$minutes_left > 22, "about 30 min", "about 15 min")
   if (is.null(d$version)) d$version <- 1
   d$version[is.na(d$version)] <- 1; if (is.null(d$nu)) d$nu <- o$nu; d$nu[is.na(d$nu)] <- o$nu
-  print(tail(d[, c("event", "minutes_left", "center", "width", "settled", "side", "strike", "cost", "profit")], 20), row.names = FALSE)
+  print(tail(d[, c("event", "minutes_left", "center", "width", "settled", "side", "strike", "contracts", "cost", "dollars")], 20), row.names = FALSE)
   d$inside <- abs(d$settled - d$center) < d$width; hours <- round((max(d$close) - min(d$close)) / 3600) + 1
   cat(sprintf("\nHours covered: %d of %d. Settled within one width of the prediction: %.0f%% (a correct width gives about %.0f%%).\n",
               length(ev), hours, 100 * mean(d$inside, na.rm = TRUE), 100 * mean(inside_expected(d$nu[!is.na(d$inside)]))))
   # Both times of an hour bet on the same settlement, so they are reported apart and never added together.
   # Each model version is reported apart too. Version 2 added the weekend correction; version 3 trusts the model
-  # partly (the trust column) and skips strikes near Kalshi's center.
+  # partly (the trust column), skips strikes near Kalshi's center, and sizes trades for the account.
   for (v in sort(unique(d$version))) for (w in unique(d$when)) { k <- d$version == v & d$when == w; t <- d$profit[k & !is.na(d$profit)]; n <- length(t)
     if (!any(k)) next
     cat(sprintf("version %d, %s before: %d decisions, %d trades", v, w, sum(k), n))
     if (n >= 30) { e <- 2 * sd(t) / sqrt(n); cat(sprintf(", average after fees %s per contract, likely between %s and %s", cents(mean(t)), cents(mean(t) - e), cents(mean(t) + e))) } else if (n) cat(sprintf(", average after fees %s per contract", cents(mean(t))))
+    if (n) { tot <- sum(d$dollars[k], na.rm = TRUE); cat(sprintf(", %s$%.2f in all on %.0f contracts", if (tot < 0) "-" else "+", abs(tot), sum(d$contracts[k], na.rm = TRUE))) }
     cat("\n") }
   if (length(ev) < 300) cat("Too few hours to judge yet: aim for several hundred.\n")
   quit(status = 0)
@@ -68,18 +71,20 @@ cat(sprintf("%s, %.0f minutes left. BTC is %s.\n", k$event_ticker[1], left, usd(
 cat(sprintf("Prediction: %s, give or take %s%s.", usd(center), usd(width), if (nu < o$nu - .01) ", with weekend tails" else ""))
 cat(if (isTRUE(kf$ok)) sprintf("   Kalshi implies: %s, give or take %s.\n", usd(kf$mean), usd(kf$sd)) else "\n")
 if (!fitted) cat(if (isTRUE(kf$crossed)) "Kalshi's quotes are crossed across strikes, so nothing is traded this time.\n" else "Kalshi's prices could not be fitted, so nothing is traded this time.\n")
-cat(sprintf("Trust in the model against Kalshi's price: %.0f%%. Strikes within %.1f of Kalshi's widths of its center are not traded.\n\n", 100 * trust, o$near))
+cat(sprintf("Trust in the model against Kalshi's price: %.0f%%. Strikes within %.1f of Kalshi's widths of its center are not traded.\n", 100 * trust, o$near))
+cat(sprintf("Sized for a $%.0f account: a quarter of the Kelly stake, at most $%.2f on one event.\n\n", o$bankroll, o$bankroll * o$event_cap))
 show <- d[order(abs(d$strike - center))[seq_len(min(10, nrow(d)))], ]; show <- rbind(show, d[d$buy & !d$strike %in% show$strike, ]); show <- show[order(show$strike), ]
 print(data.frame(above = usd(show$strike + .01), model = sprintf("%.0f%%", 100 * show$model_yes), trusted = sprintf("%.0f%%", 100 * show$p), kalshi_bid = cents(show$bid),
                  kalshi_ask = cents(show$ask), best_side = show$side, edge = cents(show$edge),
                  decision = ifelse(show$buy, paste("BUY", show$side), ifelse(show$near, "near the money", ""))), row.names = FALSE)
 b <- d[d$buy, ]; none <- !nrow(b)
 cat(if (none) "\nDecision: don't buy. No contract is worth its price.\n" else
-  sprintf("\nDecision (paper only): buy %s on \"above %s\" at %s including the fee. Trusting the model %.0f%%, it gives it %.0f%%.\n", b$side, usd(b$strike + .01), cents(b$cost), 100 * trust, 100 * b$p_win))
+  sprintf("\nDecision (paper only): buy %d %s on \"above %s\" at %s each including the fee, $%.2f in all. Trusting the model %.0f%%, it gives it %.0f%%.\n",
+          b$contracts, b$side, usd(b$strike + .01), cents(b$cost), b$contracts * b$cost, 100 * trust, 100 * b$p_win))
 row <- data.frame(made = round(now), event = k$event_ticker[1], close, minutes_left = round(left, 1), spot = round(spot, 2), center = round(center, 2), width = round(width, 2),
                   kalshi_center = round(kf$mean, 2), kalshi_width = round(kf$sd, 2), side = if (none) "" else b$side, strike = if (none) NA else b$strike,
                   cost = if (none) NA else round(b$cost, 4), p_win = if (none) NA else round(b$p_win, 4), nu = round(nu, 3), version = if (is.null(model$version)) 1 else model$version,
-                  trust = round(trust, 3), kalshi_z = if (none) NA else round(z[d$buy], 2))
+                  trust = round(trust, 3), kalshi_z = if (none) NA else round(z[d$buy], 2), contracts = if (none) 0 else b$contracts, bankroll = o$bankroll)
 # Older files lack the newer columns; add them as empty so every decision stays in one file.
 if (file.exists(log_file) && !identical(names(read.csv(log_file, nrows = 1)), names(row))) {
   old <- read.csv(log_file); write.csv(bind_rows(old, row[0, ])[, names(row)], log_file, row.names = FALSE)

@@ -24,19 +24,29 @@ cat("\nLog loss against Kalshi's mid, on months not used for fitting. Below 0 be
 print(bind_rows(lapply(c(30, 15), function(h) { k <- t$left == h
   tibble(left = h, prices = sum(k), model_alone = ci((L(t$model_yes) - L(mid))[k], t$event[k]), trusted = ci((L(mid + t$w * (t$model_yes - mid)) - L(mid))[k], t$event[k])) })) |> as.data.frame(), row.names = FALSE)
 
-# Paper trading's rule: at most one contract per event and time. A minute late: decided on the quote then, bought at the quote a minute later if still worth it.
+# Paper trading's rule: at most one strike per event and time, sized for the account (Section 12), with the fee for that
+# many contracts. A minute late: decided on the quote then, bought at the quote a minute later if still worth it.
 replay <- function(x) bind_rows(lapply(split(x, list(x$event, x$left), drop = TRUE), function(g) { r <- pick_trade(g, g$use[1]); r[r$buy, ] }))
-cents <- function(x) { v <- by_event(x$profit, x$event) * 100; sprintf("%+.2f (%+.2f to %+.2f)", v[1], v[2], v[3]) }
-rows <- list()
+cents <- function(x, event) { v <- by_event(x, event) * 100; sprintf("%+.2f (%+.2f to %+.2f)", v[1], v[2], v[3]) }
+dollars <- function(x, event) { v <- by_event(x, event); sprintf("%+.3f (%+.3f to %+.3f)", v[1], v[2], v[3]) }
+rows <- list(); days <- list()
 for (name in c("model alone", "trusted")) {
-  t$use <- if (name == "trusted") t$w else 1; b <- replay(t)
-  b$profit <- ifelse(b$side == "YES", b$won, 1 - b$won) - b$cost
-  late <- ifelse(b$side == "YES", b$ask_next + fee(b$ask_next, o$contracts), 1 - b$bid_next + fee(b$bid_next, o$contracts))
-  b$late <- ifelse(b$p_win - late > o$buffer, ifelse(b$side == "YES", b$won, 1 - b$won) - late, NA)
-  for (h in c(30, 15)) { k <- b$left == h; l <- b[k & !is.na(b$late), ]; l$profit <- l$late
-    rows[[length(rows) + 1]] <- tibble(using = name, left = h, trades = sum(k), of_events = n_distinct(t$event[t$left == h]), cents_after_fees = if (sum(k) >= 20) cents(b[k, ]) else "-",
-                                       a_minute_late = if (nrow(l) >= 20) cents(l) else "-") } }
-cat("\nPretend trades with paper trading's rule, cents per contract after fees, 95% interval over events:\n"); print(as.data.frame(bind_rows(rows)), row.names = FALSE)
+  t$use <- if (name == "trusted") t$w else 1; b <- replay(t); won <- ifelse(b$side == "YES", b$won, 1 - b$won)
+  b$profit <- won - b$cost; b$usd <- b$profit * b$contracts
+  price <- ifelse(b$side == "YES", b$ask_next, 1 - b$bid_next); late <- price + fee(price, b$contracts)
+  b$late <- ifelse(b$p_win - late > o$buffer, won - late, NA)
+  for (h in c(30, 15)) { k <- b$left == h; x <- b[k, ]; l <- x[!is.na(x$late), ]
+    rows[[length(rows) + 1]] <- tibble(using = name, left = h, trades = nrow(x), of_events = n_distinct(t$event[t$left == h]),
+      contracts = sum(x$contracts), cents_per_contract = if (nrow(x) >= 20) cents(rep(x$profit, x$contracts), rep(x$event, x$contracts)) else "-",
+      dollars_per_trade = if (nrow(x) >= 20) dollars(x$usd, x$event) else "-", total = sprintf("%+.2f", sum(x$usd)),
+      a_minute_late = if (nrow(l) >= 20) cents(rep(l$late, l$contracts), rep(l$event, l$contracts)) else "-")
+    day <- tapply(x$usd, format(as.POSIXct(x$close - 1, origin = "1970-01-01", tz = "America/New_York"), "%Y-%m-%d"), sum)
+    days[[length(days) + 1]] <- tibble(using = name, left = h, days_traded = length(day), losing_days = sprintf("%.0f%%", 100 * mean(day < 0)),
+      worst_day = sprintf("%+.2f", min(day)), best_day = sprintf("%+.2f", max(day))) } }
+cat(sprintf("\nPretend trades with paper trading's rule for a $%.0f account: a quarter of the Kelly stake, at most $%.2f on one event.\n", o$bankroll, o$bankroll * o$event_cap))
+cat("Cents per contract and dollars per trade are after fees, with 95% intervals over events. Total is in dollars.\n")
+print(as.data.frame(bind_rows(rows)), row.names = FALSE)
+cat("\nBy day (US Eastern), in dollars, on days with a trade:\n"); print(as.data.frame(bind_rows(days)), row.names = FALSE)
 
 w <- fit_trust(d$won, d$model_yes, d$bid, d$ask)
 saveRDS(list(w = w, prices = nrow(d), events = n_distinct(d$event), from = months[1], to = months[length(months)], made = Sys.time()), file.path(dir, "trust.rds"))

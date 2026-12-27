@@ -38,20 +38,23 @@ print(data.frame(exchange = venues, fresh_quote = sprintf("%.0f%%", 100 * fresh)
 # The test. Every model is scored on the same seconds. R^2 is in percent of the variance of the index's move.
 pct <- function(v) sprintf("%+.2f%% (%+.2f to %+.2f)", 100 * v[1], 100 * v[2], 100 * v[3])
 flowish <- c("flow", "depth", "flow_depth")
-out <- list()
+checkpoint <- test & (3600 - d$time %% 3600) %in% unlist(o$checkpoints)   # seconds the settlement part uses
+out <- list(); keep <- list()
 for (k in o$horizons) {
   for (late in c(FALSE, TRUE)) {
     sfx <- if (late) "_late" else ""; y <- d[[paste0("y_", k)]]   # the same moves either way
-    rows <- complete.cases(d[, paste0(g$all, sfx)]) & !is.na(y); dd <- d[rows, ]; yy <- y[rows]; tt <- test[rows]
+    rows <- complete.cases(d[, paste0(g$all, sfx)]); dd <- d[rows, ]; yy <- y[rows]; tt <- test[rows]
     fit <- function(cols) walk_e7s(dd, paste0(cols, sfx), yy, tt, o)
-    p_lead <- fit(g$lead); k_ok <- !is.na(p_lead)
+    p_lead <- fit(g$lead); k_ok <- !is.na(p_lead) & !is.na(yy)
     for (n in names(g)) {
       p <- if (n == "lead") p_lead else fit(g[[n]]); s <- score_r2(yy[k_ok], p[k_ok], dd$time[k_ok], o = o)
-      gain <- if (n %in% c(flowish, "all")) {
-        q <- if (n == "all") p else fit(c(g$lead, g[[n]])); score_r2(yy[k_ok], q[k_ok], dd$time[k_ok], ref = p_lead[k_ok], o = o)
-      } else c(NA, NA, NA)
+      q <- if (n %in% flowish) fit(c(g$lead, g[[n]])) else if (n == "all") p else NULL   # with s_lead and s_gap included
+      gain <- if (is.null(q)) c(NA, NA, NA) else score_r2(yy[k_ok], q[k_ok], dd$time[k_ok], ref = p_lead[k_ok], o = o)
       out[[length(out) + 1]] <- tibble(seconds = k, late, inputs = n, seconds_scored = sum(k_ok), r2 = pct(s), above_zero = s[2] > 0,
                                        gain_over_lead = if (is.na(gain[1])) "" else pct(gain), gain_above_zero = !is.na(gain[1]) && gain[2] > 0)
+      # Forecasts at the settlement checkpoints. Order-flow inputs are judged together with s_lead and s_gap.
+      if (!late && n %in% c("lead", "all", flowish)) { f <- if (n == "lead") p else q; at <- checkpoint[rows] & !is.na(f)
+        keep[[length(keep) + 1]] <- tibble(time = dd$time[at], model = n, h = k, d = f[at]) }
     }
   }
 }
@@ -63,9 +66,29 @@ for (late in c(FALSE, TRUE)) {
   v <- r[r$late == late, ]; mark <- function(x) ifelse(x, "yes", "")
   print(data.frame(seconds = v$seconds, inputs = v$inputs, r2 = v$r2, above_0 = mark(v$above_zero), gain_over_lead = v$gain_over_lead, gain_above_0 = mark(v$gain_above_zero)), row.names = FALSE)
 }
+# The settlement-score part: each tested hour is priced at its checkpoints with and without the forecast drift.
+pk <- bind_rows(keep); pred <- distinct(pk, time, model)
+for (k in o$horizons) { x <- pk[pk$h == k, ]; pred[[paste0("d_", k)]] <- x$d[match(paste(pred$time, pred$model), paste(x$time, x$model))] }
+tested <- function(close) floor((close - max(unlist(o$checkpoints))) / o$block) %in% unique(day[test])
+st <- if (nrow(pred)) settle_e7s(load_index(dir, min(pred$time) - 2 * 3600, max(pred$time) + 400), pred, o) |> filter(tested(close)) else tibble()
+names_shown <- c(lead = "lead", flow = "lead + flow", depth = "lead + depth", flow_depth = "lead + flow_depth", all = "all")
+if (nrow(st)) {
+  sc <- score_settle(st, o); num <- function(x) sprintf("%+.5f (%+.5f to %+.5f)", x$est, x$low, x$high)
+  cat("\nSettlement log score with the forecast drift added, against no drift: mean gain per hour, 95% interval over hours.",
+      "\nTo pass: above 0 at 1 minute and in the window (45, 30, 15, 5 s), and not clearly below 0 at 5 minutes.\n")
+  tab <- bind_rows(lapply(names(names_shown), function(n) { x <- sc[sc$model == n, ]; if (!nrow(x)) return(NULL)
+    tibble(inputs = names_shown[[n]], hours = max(x$hours), `5 minutes` = num(x[x$checkpoint == "5 minutes", ]),
+           `1 minute` = num(x[x$checkpoint == "1 minute", ]), `in the window` = num(x[x$checkpoint == "in the window", ]),
+           passes = if (settle_passes(x)) "yes" else "") }))
+  print(as.data.frame(tab), row.names = FALSE)
+} else { sc <- tibble(model = character()); cat("\nNo tested hour has a full settlement window recorded yet, so the settlement part is not scored.\n") }
 if (verdict) {
   main <- r[!r$late, ]
-  cat("\nVerdict for", if (final) "the held-out week" else "the evaluation", "(the settlement-score part of the pass rule is separate):\n")
-  for (n in c("lead", flowish)) cat(sprintf("  %-10s %s\n", n, if (any(main$above_zero[main$inputs == n] & (n == "lead" | main$gain_above_zero[main$inputs == n]))) "passes at some horizon" else "does not pass"))
+  cat("\nVerdict for", if (final) "the held-out week:" else "the evaluation:", "R^2 at some horizon and the settlement score must both pass.\n")
+  for (n in c("lead", flowish)) {
+    r2_ok <- any(main$above_zero[main$inputs == n] & (n == "lead" | main$gain_above_zero[main$inputs == n]))
+    st_ok <- settle_passes(sc[sc$model == n, ])
+    cat(sprintf("  %-10s %s\n", n, if (r2_ok && st_ok) "passes" else paste0("does not pass (R^2 part ", if (r2_ok) "passes" else "fails", ", settlement part ", if (st_ok) "passes" else "fails", ")")))
+  }
 } else cat("\nNo verdict: these are", if (any(day >= start)) "partial results." else "development results, and the test has not started.", "\n")
-saveRDS(r, file.path("data", "e7s", paste0("results_", o$version, if (final) "_final" else "", ".rds")))
+saveRDS(list(r2 = r, settle = st), file.path("data", "e7s", paste0("results_", o$version, if (final) "_final" else "", ".rds")))

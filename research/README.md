@@ -46,7 +46,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 
 - `Rscript research/price_event.R KXBTCD-26DEC2600`: our prices next to Kalshi's for one event
 - `Rscript research/market_fit_history.R KXBTCD-26DEC2600`: the center, width, and volatility implied by Kalshi's prices through an event (`pricing_core/README.md`)
-- `Rscript research/settlement_window.R`: which 60 index values Kalshi's settlement uses
+- `Rscript research/settlement_window.R`: which 60 index values Kalshi's settlement uses (T−60 to T−1 on all 39 events checked)
 - `Rscript research/e1/e1.R`: experiment E1, how fast Kalshi catches up after BTC moves (below)
 - `Rscript research/e7s/e7s.R`: experiment E7-S, whether exchange prices and order flow predict the index 1 to 60 seconds ahead (below)
 
@@ -63,16 +63,18 @@ Rscript research/model/predict.R        # predict the next hour and decide
 Rscript research/model/predict.R score  # how past decisions have done
 ```
 
-`predict.R` works from 60 to 5 minutes before the hour. It predicts the settlement price as a range, gives the chance of ending above each strike, and picks at most one contract to buy, because all strikes in an hour are the same bet on BTC. It **never places an order**: each decision is saved to `data/paper_trades.csv`.
+`predict.R` works from 60 to 5 minutes before the hour. It predicts the settlement price as a range, gives the chance of ending above each strike, and picks at most one strike to buy, because all strikes in an hour are the same bet on BTC. It **never places an order**: each decision is saved to `data/paper_trades.csv`.
 
 - **Center:** BTC's current price. No direction signal has passed its test yet.
 - **Width:** the volatility forecast with volume (`har_volume`, below).
 - **Weekend correction:** on weekends BTC usually moves less than its volatility suggests, but sometimes much more, so weekend predictions get fatter tails. `Rscript research/model/calibrate.R` tests this on past months, each corrected using only earlier ones. It helped on weekends at every horizon and hurt slightly on weekdays, so weekdays are left alone.
 - **Trust:** the chance used is Kalshi's mid plus 40% of the way to the model's chance. `trust.R` fits that weight on the Kalshi comparison, each month from earlier months only: it ranged from 0.38 to 0.67, and 0.40 on all nine months. Trusted this much, the model about ties Kalshi's mid on months it wasn't fitted on, instead of doing slightly worse.
 - **Skipped strikes:** strikes within half a Kalshi width of Kalshi's own center are not traded, because near the money only speed or a direction signal could give an edge, and neither has passed its test. If Kalshi's prices can't be fitted, or are crossed across strikes, nothing is traded.
-- **Decision:** buy when the trusted chance is higher than the full cost, including the fee, by at least 1 cent. On Kalshi's past prices this rule traded in about a quarter of hours and its profit was not clearly above or below zero, so treat the results as practice.
+- **Decision:** buy when the trusted chance is higher than the full cost of one contract, including the fee, by at least 1 cent.
+- **How many:** sized for a $25 account (`bankroll` in `model/functions.R`): a quarter of the Kelly stake, rounded to whole contracts, with at most $1 at risk on one event. Most trades are one to three contracts. Kalshi rounds the fee up to the cent on each order, which costs small orders more per contract.
+- **On past prices:** with $25, this traded in about one hour in six. Over six months it made +$6.34 deciding 30 minutes before and −$2.63 deciding 15 minutes before, and neither is clearly different from zero. The worst day lost $0.93. Treat the results as practice.
 
-`Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later.
+`Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later. `flow.R` does the same for buying and selling pressure on Coinbase, from trades downloaded by `flow_download.R`. Neither found anything that predicts the last 15 minutes.
 
 Every model input is listed in `registry/features.csv` with its exact definition and the rule it must pass, written down before it is tested (`registry/README.md`).
 
@@ -85,7 +87,7 @@ research/model/deploy/results.sh <server-ip>    # copy the decisions here and sc
 
 The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
 
-- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart (version 3 added the trust weight and the skipped strikes).
+- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing).
 - To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
 - To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`
 - For an alert when decisions stop, make another healthchecks.io check (period 45 minutes, grace 60), and add `PAPER_PING_URL=...` to `recorder/deploy/ops.env`. Then run `recorder/deploy/deploy_ops.sh`.
@@ -117,6 +119,7 @@ Tests: `Rscript research/e1/tests/test_e1.R`
 - **Inputs:** `lead` is how far the exchanges' median price is from the last index value received; `flow` is buying minus selling; `depth` is the size waiting on each side of the book.
 - **Score:** the share of the index's moves explained (R²), on days the model wasn't fitted on, with intervals from resampling whole hours. Order flow passes only if it adds to `lead`.
 - **Slower system:** everything is repeated with inputs 1 second older, predicting the same moves.
+- **Settlement score:** each tested hour is also priced 5 minutes, 1 minute, and 45, 30, 15 and 5 seconds before the close, without and then with the forecast drift, and both are scored against the settlement worked out from the recorded index. To pass, the drift must help at 1 minute and in the final minute, and not clearly hurt at 5 minutes.
 - **When it decides:** the test uses Dec 28 to Jan 10. Until those days are recorded it prints development results only, from earlier days. `--final` scores the held-out week (Jan 11 to 17) once.
 
 Each day's inputs are saved in `data/e7s/`, so reruns are quick. After changing an input, change `version` in `e7s/functions.R`.

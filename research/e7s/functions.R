@@ -1,7 +1,7 @@
 # Experiment E7-S (plan Sections 6.5 and 13): do order flow, book imbalance, and the exchanges' own prices predict
 # the index over the next 1 to 60 seconds? Inputs are defined in research/registry/features.csv:
 # s_flow, s_depth_imbalance, s_flow_depth, s_lead, and s_gap.
-suppressMessages({ library(dplyr); library(arrow); library(glmnet) })
+suppressMessages({ library(dplyr); library(arrow); library(glmnet); library(pricingcore) })
 
 # Fixed before testing. Changing any of these makes a new variant (registry rule 2).
 e7s_settings <- list(
@@ -21,6 +21,10 @@ e7s_settings <- list(
   test_from = "2026-12-28",         # recordings before this build and check the code; they are not the test
   test_days = 14, holdout_days = 7, # evaluated on 2026-12-28 to 2027-01-10; 2027-01-11 to 2027-01-17 held out and used once
   draws = 1000,
+  # The settlement-score part, fixed on Dec 27, 2026, before the evaluation days were recorded.
+  checkpoints = list(`5 minutes` = 300, `1 minute` = 60, `in the window` = c(45, 30, 15, 5)),  # seconds before the close
+  nu = 5,                           # Student-t shape of the settlement, as in the working model
+  width_half_life = 1800,           # width: EWMA of the index sampled each minute (pricing core)
   version = "v1"                    # cached days are kept per version
 )
 venues <- c("bitstamp", "bullish", "coinbase", "cryptocom", "gemini", "kraken", "lmax")
@@ -32,15 +36,18 @@ cap <- function(x, k) pmin(pmax(x, -k), k)
 bp <- function(a, b) 1e4 * log(a / b)
 utc <- function(x) as.numeric(as.POSIXct(x, tz = "UTC"))
 
-# Recorded trades, quotes, and index values received from `from` to `to` (seconds since 1970).
+# Rows of a recorded table received from `from` to `to` (seconds since 1970), with the receive time t, sorted by t.
+read_recorded <- function(dir, table, cols, from, to) {
+  p <- file.path(dir, table); if (!dir.exists(p)) stop("no ", table, " table in ", dir, ": run research/convert/convert.R")
+  days <- format(as.Date(as.POSIXct(c(from - 86400, to + 86400), origin = "1970-01-01", tz = "UTC")))  # files are filed by their start date
+  x <- open_dataset(p) |> filter(date >= days[1], date <= days[2]) |> select(all_of(cols)) |> collect()
+  x$t <- as.numeric(x$recv_ns %/% 1000L) / 1e6   # through microseconds, which a double holds exactly
+  x <- x[x$t >= from & x$t < to, setdiff(names(x), "recv_ns")]; x[order(x$t), ]
+}
+
+# Recorded trades, quotes, and index values received from `from` to `to`.
 load_e7s <- function(dir, from, to) {
-  get <- function(table, cols) {
-    p <- file.path(dir, table); if (!dir.exists(p)) stop("no ", table, " table in ", dir, ": run research/convert/convert.R")
-    days <- format(as.Date(as.POSIXct(c(from - 86400, to + 86400), origin = "1970-01-01", tz = "UTC")))  # files are filed by their start date
-    x <- open_dataset(p) |> filter(date >= days[1], date <= days[2]) |> select(all_of(cols)) |> collect()
-    x$t <- as.numeric(x$recv_ns %/% 1000L) / 1e6; x <- x[   # through microseconds, which a double holds exactly
-x$t >= from & x$t < to, setdiff(names(x), "recv_ns")]; x[order(x$t), ]
-  }
+  get <- function(table, cols) read_recorded(dir, table, cols, from, to)
   tr <- get("trade", c("recv_ns", "exchange", "trade_id", "size", "taker_side", "is_replay"))
   # Trades sent again on reconnecting are dropped, and so are LMAX's, which carry no side.
   tr <- tr[!tr$is_replay & !is.na(tr$taker_side) & tr$size > 0, ]; tr <- tr[!duplicated(tr[, c("exchange", "trade_id")]), ]
@@ -48,11 +55,17 @@ x$t >= from & x$t < to, setdiff(names(x), "recv_ns")]; x[order(x$t), ]
   q <- get("quote", c("recv_ns", "exchange", "bid", "bid_size", "ask", "ask_size"))
   # A bad quote is kept, marked unusable, so the exchange drops out instead of falling back on an older quote.
   q$valid <- is.finite(q$bid) & is.finite(q$ask) & q$bid < q$ask & q$bid_size > 0 & q$ask_size > 0
-  ix <- get("kalshi_index_5hz", c("recv_ns", "source_ts_ms", "value")); ix <- ix[ix$value > 0, ]
+  ix <- load_index(dir, from, to)
+  list(trades = tr, quotes = split(q, factor(q$exchange, venues)), known = ix$known, path = ix$path,
+       from = max(from, min(q$t[1], ix$known$t[1], Inf, na.rm = TRUE)), to = to)
+}
+
+# The relayed index alone. known: each value by when it was received (t) and its own timestamp (src). path: by src.
+load_index <- function(dir, from, to) {
+  ix <- read_recorded(dir, "kalshi_index_5hz", c("recv_ns", "source_ts_ms", "value"), from, to); ix <- ix[ix$value > 0, ]
   ix$src <- as.numeric(ix$source_ts_ms) / 1000
   path <- ix[order(ix$src, ix$t), ]; path <- path[!duplicated(path$src), c("src", "value")]
-  list(trades = tr, quotes = split(q, factor(q$exchange, venues)), known = ix[, c("t", "src", "value")], path = path,
-       from = max(from, min(q$t[1], ix$t[1], Inf, na.rm = TRUE)), to = to)
+  list(known = ix[, c("t", "src", "value")], path = path)
 }
 
 # The median mid of the exchanges with a fresh, usable quote at each time `u`, and their summed best-quote sizes.
@@ -131,10 +144,11 @@ build_e7s <- function(dir, cache, o = e7s_settings) {
 
 # Walk-forward predictions of `y` from `cols`: each block is predicted from the blocks before it. Inputs are
 # standardized on the training data, and there is no intercept, so with no information the prediction is no change.
+# Every test row gets a prediction, even where its own target is missing; only training needs the target.
 walk_e7s <- function(d, cols, y, test, o = e7s_settings) {
   blk <- floor(d$time / o$block); pred <- rep(NA_real_, nrow(d))
   for (b in sort(unique(blk[test]))) {
-    tr <- which(blk < b); tr <- tr[seq(1, length(tr), by = o$fit_every)]; te <- which(blk == b & test)
+    tr <- which(blk < b & is.finite(y)); tr <- tr[seq(1, length(tr), by = o$fit_every)]; te <- which(blk == b & test)
     if (length(tr) < 1000) next
     X <- as.matrix(d[tr, cols]); mu <- colMeans(X); s <- apply(X, 2, sd); s[!is.finite(s) | s == 0] <- 1
     Z <- sweep(sweep(X, 2, mu), 2, s, "/")
@@ -154,4 +168,76 @@ score_r2 <- function(y, p, time, ref = 0, o = e7s_settings) {
   h <- floor(time / o$boot); a <- tapply((y - ref)^2 - (y - p)^2, h, sum); s <- tapply(y^2, h, sum)
   set.seed(1); b <- replicate(o$draws, { i <- sample.int(length(a), replace = TRUE); sum(a[i]) / sum(s[i]) })
   c(r2 = sum(a) / sum(s), low = unname(quantile(b, .025)), high = unname(quantile(b, .975)))
+}
+
+# ---- The settlement-score part of the pass rule (plan Section 13, E7-S step 4) ----
+
+# Settlement averages from the recorded index: the prints stamped T-60 to T-1, the window all 39 settlements checked
+# on Dec 27, 2026 matched to the cent. The 5 Hz values at whole seconds are the one-second channel's.
+settlements <- function(ix) {
+  s <- ix$path[ix$path$src == round(ix$path$src), ]; if (!nrow(s)) return(tibble(close = numeric(), settle = numeric()))
+  closes <- seq(ceiling(min(s$src) / 3600) * 3600, floor(max(s$src) / 3600) * 3600, by = 3600)
+  a <- vapply(closes, function(T) { v <- s$value[s$src >= T - 60 & s$src <= T - 1]; if (length(v) == 60) mean(v) else NA_real_ }, 0)
+  tibble(close = closes, settle = a) |> filter(!is.na(settle))
+}
+
+# The window prints of the event closing at `close` that had been received by time u: how many, and their sum.
+window_seen <- function(known, close, u) {
+  k <- known[known$t <= u & known$src >= close - 60 & known$src <= close - 1 & known$src == round(known$src), ]
+  v <- k$value[!duplicated(k$src)]; c(n = length(v), sum = sum(v))
+}
+
+# The drift of the settlement average from the short-horizon forecasts, in dollars (plan Section 6.3):
+# (1/60) times the forecast change of each print not yet published, using the forecast for min(seconds ahead, 60).
+#   left: seconds to the close. d: forecasts in bp for o$horizons, made against the index value `base`.
+drift_dollars <- function(base, left, d, o = e7s_settings) {
+  if (any(is.na(d))) return(0)                                    # no forecast: no drift (the registered fallback)
+  h <- left - seq_len(min(60, max(left - 1, 0)))                  # prints stamped T-1, T-2, ... still to come
+  if (!length(h)) return(0)
+  base * sum(approx(c(0, o$horizons), c(0, d), xout = pmin(h, 60), rule = 2)$y) / 1e4 / 60
+}
+
+# Log density of a unit-variance Student-t.
+log_shape <- function(z, nu) { k <- sqrt(nu / (nu - 2)); dt(z * k, nu, log = TRUE) + log(k) }
+
+# At every checkpoint of every recorded hour, the settlement is priced as Layer 1 does with zero drift, then with
+# the drift added. Returns the gain in log score from adding it, for each hour, checkpoint, and model.
+#   ix: load_index() output covering the hours, with at least an hour before them for the width.
+#   pred: time, model, and forecasts d_1 ... d_60 in bp made at that time. A model with no row at a time has no drift.
+settle_e7s <- function(ix, pred, o = e7s_settings) {
+  s <- settlements(ix); known <- ix$known
+  win <- known[known$src == round(known$src) & known$src %% 3600 >= 3540, ]   # only window prints are needed
+  m <- seq(ceiling(min(ix$path$src) / 60) * 60, max(ix$path$src), by = 60)
+  var <- ewma_variance(m, ix$path$value[pmax(findInterval(m, ix$path$src), 1)], o$width_half_life)
+  cp <- unlist(o$checkpoints, use.names = FALSE); label <- rep(names(o$checkpoints), lengths(o$checkpoints))
+  dcols <- paste0("d_", o$horizons); models <- unique(pred$model); out <- list()
+  for (i in seq_len(nrow(s))) for (j in seq_along(cp)) {
+    close <- s$close[i]; left <- cp[j]; t <- close - left; u <- t - o$delay
+    b <- findInterval(u, known$t); if (b == 0 || u - known$t[b] > o$index_stale) next   # the index the model would have
+    base <- known$value[b]; v <- var[findInterval(t - 1, m)]
+    if (!length(v) || !is.finite(v)) next
+    seen <- window_seen(win, close, u)
+    f <- settlement_dist(base, left, v, seen[["sum"]], as.integer(seen[["n"]]), 0, 60L, 1L)
+    z0 <- (s$settle[i] - f$mean) / f$sd; at <- pred[pred$time == t, ]
+    gain <- vapply(models, function(mo) {
+      a <- at[at$model == mo, ]; dz <- if (nrow(a)) drift_dollars(base, left, unlist(a[1, dcols]), o) / f$sd else 0
+      log_shape(z0 - dz, o$nu) - log_shape(z0, o$nu) }, 0)
+    out[[length(out) + 1]] <- tibble(close, checkpoint = label[j], left, model = models, gain, z = z0)
+  }
+  bind_rows(out)
+}
+
+# Mean gain per hour at each checkpoint (in-window times averaged within the hour first), with a 95% interval
+# from resampling hours.
+score_settle <- function(r, o = e7s_settings) {
+  boot <- function(g) { set.seed(1); b <- replicate(o$draws, mean(sample(g, replace = TRUE))); tibble(est = mean(g), low = quantile(b, .025), high = quantile(b, .975)) }
+  per_hour <- r |> group_by(model, checkpoint, close) |> summarise(gain = mean(gain), .groups = "drop")
+  per_hour |> group_by(model, checkpoint) |> reframe(hours = n(), boot(gain))
+}
+
+# The registered rule for the settlement part: a gain above 0 at 1 minute and in the window, where the forecast
+# matters most, and no clear loss at 5 minutes, where the drift is the 60-second forecast alone.
+settle_passes <- function(sc) {
+  g <- function(k, f) { x <- sc[sc$checkpoint == k, ]; nrow(x) == 1 && f(x) }
+  g("1 minute", function(x) x$est > 0) && g("in the window", function(x) x$est > 0) && g("5 minutes", function(x) x$high >= 0)
 }

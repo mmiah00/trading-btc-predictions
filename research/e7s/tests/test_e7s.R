@@ -65,4 +65,37 @@ test_that("a planted signal is found, and noise is not", {
   expect_lt(noise["r2", "flow"], .005); expect_lte(noise["low", "flow"], 0)
   expect_gt(noise["low", "lead"], 0)                       # the index arrives 0.3 s late, so the exchanges lead it
 })
+test_that("the settlement is the average of prints T-60 to T-1, and only prints already received count", {
+  src <- (18000:36500) / 5; value <- 100 + src / 1000              # stamped every 0.2 s, as recorded (whole milliseconds)
+  ix <- list(path = tibble(src, value), known = tibble(t = src + .3, src, value))
+  s <- settlements(ix)
+  expect_equal(s$close, 7200)                                        # the 3600 close has no recorded window
+  expect_equal(s$settle, mean(100 + (7140:7199) / 1000))
+  w <- window_seen(ix$known, 7200, 7170.25)                          # the print stamped 7170 arrives at 7170.3
+  expect_equal(w[["n"]], 30); expect_equal(w[["sum"]], sum(100 + (7140:7169) / 1000))
+})
+
+test_that("the drift adds each print's forecast, using the 60-second forecast beyond a minute", {
+  d <- c(1, 5, 10, 30, 60)                                           # h bp at h seconds, so h dollars on a $10,000 index
+  expect_equal(drift_dollars(1e4, 300, d, o), 60)                    # every print is over a minute away
+  expect_equal(drift_dollars(1e4, 61, d, o), mean(1:60))
+  expect_equal(drift_dollars(1e4, 60, d, o), sum(1:59) / 60)         # the print stamped now is already published
+  expect_equal(drift_dollars(1e4, 5, d, o), sum(1:4) / 60)
+  expect_equal(drift_dollars(1e4, 1, d, o), 0); expect_equal(drift_dollars(1e4, 30, c(NA, d[-1]), o), 0)
+})
+
+test_that("a right drift forecast improves the settlement score, a wrong one hurts, and none changes nothing", {
+  set.seed(3); src <- (1:(5 * 3600 * 5)) / 5; mu <- 1e-5 / 5                 # the index drifts 0.1 bp a second
+  value <- 50000 * exp(cumsum(rnorm(length(src), mu, 1e-5)))
+  ix <- list(path = tibble(src, value), known = tibble(t = src + .05, src, value))
+  times <- as.vector(outer(seq(3600, 18000, 3600), unlist(o$checkpoints), "-"))
+  mk <- function(name, d) { p <- tibble(time = times, model = name); for (i in seq_along(o$horizons)) p[[paste0("d_", o$horizons[i])]] <- d[i]; p }
+  true <- 1e4 * 5 * mu * o$horizons
+  r <- settle_e7s(ix, bind_rows(mk("right", true), mk("wrong", -true), mk("none", rep(NA, 5))), o); sc <- score_settle(r, o)
+  expect_gte(n_distinct(r$close), 4); expect_equal(sort(unique(r$left)), sort(unlist(o$checkpoints, use.names = FALSE)))
+  expect_true(all(sc$est[sc$model == "right"] > 0)); expect_true(all(sc$est[sc$model == "wrong"] < 0))
+  expect_true(all(r$gain[r$model == "none"] == 0))
+  expect_true(settle_passes(sc[sc$model == "right", ])); expect_false(settle_passes(sc[sc$model == "wrong", ]))
+  expect_lt(abs(mean(r$z[r$model == "none"])), 1)                    # the zero-drift price is roughly centered
+})
 cat("ok\n")

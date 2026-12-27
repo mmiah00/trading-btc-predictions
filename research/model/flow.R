@@ -11,7 +11,9 @@ d <- d |> inner_join(flow_inputs(f, usual), by = "close") |> arrange(close); inp
 d <- d[complete.cases(d[, inputs]), ]
 # The downloaded trades must add up to the candle volume for the same minutes.
 v <- f |> group_by(close) |> summarise(v = sum(bought + sold)); v <- v[match(d$close, v$close), ]$v; cv <- window_sum(cums(m$cb_volume), d$now, fo$minutes)
-cat(sprintf("%d hours, %s to %s. Trade volume matches candles within 1%% in %.1f%% of them.\n", nrow(d), as.Date(as.POSIXct(min(d$close), tz = "UTC")), as.Date(as.POSIXct(max(d$close), tz = "UTC")), 100 * mean(abs(v / cv - 1) < .01)))
+traded <- cv > 0   # an hour with no Coinbase trades at all has nothing to compare
+cat(sprintf("%d hours, %s to %s. Trade volume matches candles within 1%% in %.1f%% of the %d with trades.\n", nrow(d), as.Date(as.POSIXct(min(d$close), tz = "UTC")), as.Date(as.POSIXct(max(d$close), tz = "UTC")),
+            100 * mean(abs(v[traded] / cv[traded] - 1) < .01), sum(traded)))
 
 z <- log(d$settle / d$spot) / sqrt(d$var); late <- log(d$settle / m$price[d$now + 1]) / sqrt(d$var)
 base <- shifted_score(d, 0); x <- as.matrix(d[, inputs]); block <- ceiling(5 * seq_len(nrow(d)) / nrow(d))

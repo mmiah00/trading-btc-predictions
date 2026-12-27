@@ -46,6 +46,21 @@ test_that("strikes near Kalshi's center are skipped, and the trade moves elsewhe
   r <- decide(k, h$b, h$a, 50000, 200, trust = .4); expect_equal(r$p, r$mid + .4 * (r$model_yes - r$mid))
 })
 
+test_that("trades are sized for the account, and the fee for one contract is the dearest", {
+  expect_equal(fee(.5, 1), .02); expect_equal(fee(.5, 100), .0175); expect_equal(fee(.1, 1), .01)   # rounded up to the cent per order
+  big <- list(bankroll = 10000, kelly = .25, event_cap = .04)
+  expect_equal(size_trade(.6, .537, 10000, big), round(10000 * .25 * (.6 - .537) / (1 - .537) / .537))   # about $340 at 54 cents
+  expect_equal(size_trade(.6, .537, 25, big), 1)       # 1.6 contracts by Kelly, but $1 at most on one event
+  expect_equal(size_trade(.15, .106, 25, big), 3)      # 2.9 contracts at about 11 cents
+  expect_equal(size_trade(.11, .106, 25, big), 0)      # too small an edge for one contract
+  expect_equal(size_trade(.5, .5, 25, big), 0)
+  k <- seq(49000, 51000, 100); p <- floor(100 * shape_cdf((50150 - k) / 200, 5)) / 100
+  r <- decide(k, ifelse(p <= 0, NA, p), pmin(p + .01, .99), 50000, 200)
+  b <- r[r$buy, ]; expect_true(b$contracts >= 1 && b$contracts * b$cost <= 25 * .04 + 1e-9)
+  expect_true(all(r$contracts[!r$buy] == 0))
+  expect_equal(sum(decide(k, ifelse(p <= 0, NA, p), pmin(p + .01, .99), 50000, 200, o = modifyList(model_settings, list(bankroll = .5)))$buy), 0)  # too little money for one
+})
+
 test_that("the trust fit finds a known weight", {
   set.seed(2); n <- 40000; mid <- runif(n, .1, .9); model <- plogis(qlogis(mid) + rnorm(n, 0, .6))
   truth <- mid + .4 * (model - mid); won <- as.numeric(runif(n) < truth)   # the true chance is 40% of the way to the model
