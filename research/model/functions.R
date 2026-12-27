@@ -47,9 +47,9 @@ walk_direction <- function(x, d, columns = colnames(x), o = model_settings) {
 shifted_score <- function(d, shift, nu = model_settings$nu) log_score(d$settle, d$spot * exp(shift * sqrt(d$var)), d$var, nu)
 
 # Chooses what to buy, if anything. A strike is worth buying when our probability beats its full cost by the buffer.
-# trust moves our probability toward Kalshi's (plan, Section 8). All strikes are the same bet, so at most one is chosen.
-decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings) {
-  d <- tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, o$nu), mid = (coalesce(bid, 0) + coalesce(ask, 1)) / 2)
+# trust moves our probability toward Kalshi's. All strikes are the same bet, so at most one is chosen.
+decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings, nu = o$nu) {
+  d <- tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, nu), mid = (coalesce(bid, 0) + coalesce(ask, 1)) / 2)
   p <- d$mid + trust * (d$model_yes - d$mid)
   yes <- ask + fee(ask, o$contracts); no <- 1 - bid + fee(bid, o$contracts)
   up <- coalesce(p - yes, -Inf) > coalesce(1 - p - no, -Inf)
@@ -73,3 +73,32 @@ live_variance <- function(model, m, close, o = model_settings) {
   w <- if (hi == lo) 0 else log(left / lo) / log(hi / lo)
   exp((1 - w) * one(lo) + w * one(hi))
 }
+
+# Width and tail correction, fitted on the settlement log score separately for each horizon and for
+# weekdays and weekends (New York time). On unseen months it helped only on weekends, where BTC usually moves
+# less than its volatility suggests but sometimes much more, so only weekends are corrected.
+#   scale   multiplies the width; nu sets the tails (lower is fatter, with a narrower middle)
+day_type <- function(close) ifelse(as.POSIXlt(as.POSIXct(close - 1, origin = "1970-01-01", tz = "America/New_York"))$wday %in% c(0, 6), "weekend", "weekday")
+fit_calibration <- function(d, var = d$var, min_rows = 500, types = "weekend") {
+  d$type <- day_type(d$close); out <- expand.grid(left = sort(unique(d$left)), type = c("weekday", "weekend"), stringsAsFactors = FALSE)
+  out$scale <- 1; out$nu <- 5
+  for (i in seq_len(nrow(out))) {
+    k <- d$left == out$left[i] & d$type == out$type[i] & is.finite(var) & is.finite(d$settle)
+    if (!out$type[i] %in% types || sum(k) < min_rows) next
+    s <- d$settle[k]; p <- d$spot[k]; v <- var[k]
+    b <- optim(c(1, 5), function(x) -mean(log_score(s, p, v * x[1]^2, x[2])), method = "L-BFGS-B", lower = c(.7, 2.5), upper = c(1.3, 30))$par
+    out$scale[i] <- b[1]; out$nu[i] <- b[2]
+  }
+  out
+}
+# Scale and nu for each row. Times between the fitted horizons are interpolated, as the variance is.
+calibration_for <- function(cal, left, close) {
+  type <- day_type(close); hs <- sort(unique(cal$left))
+  one <- function(h, t, field) cal[[field]][cal$left == h & cal$type == t]
+  t(mapply(function(l, t) {
+    l <- min(max(l, min(hs)), max(hs)); lo <- max(hs[hs <= l]); hi <- min(hs[hs >= l]); w <- if (hi == lo) 0 else log(l / lo) / log(hi / lo)
+    c(scale = exp((1 - w) * log(one(lo, t, "scale")) + w * log(one(hi, t, "scale"))), nu = (1 - w) * one(lo, t, "nu") + w * one(hi, t, "nu"))
+  }, left, type))
+}
+# Share of settlements a correct width puts within one width of the center.
+inside_expected <- function(nu) 2 * pt(sqrt(nu / (nu - 2)), nu) - 1

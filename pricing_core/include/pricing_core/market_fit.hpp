@@ -1,5 +1,5 @@
 #pragma once
-// The distribution implied by Kalshi's strike ladder (COMPLETE-PLAN.md, Section 6.8).
+// The distribution implied by Kalshi's strike ladder.
 //
 // Each strike's YES bid and ask form an interval. A fitted probability inside it costs almost
 // nothing; outside, the cost grows with the distance, weighted by 1/spread. The cost is

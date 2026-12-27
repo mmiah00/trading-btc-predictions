@@ -1,0 +1,17 @@
+[Unit]
+Description=Paper trading decision (never places orders)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+EnvironmentFile=-/home/azureuser/recorder/ops.env
+ExecStart=/home/azureuser/paper/paper.sh
+# The recorder comes first: low priority, capped memory, and first to be stopped if memory runs out.
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=350M
+MemorySwapMax=300M
+OOMScoreAdjust=900
+TimeoutStartSec=330

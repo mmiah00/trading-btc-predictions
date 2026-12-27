@@ -35,3 +35,15 @@ test_that("decisions follow the prediction, but only at a good price", {
   h <- q(50150); expect_equal(sum(decide(k, h$b, h$a, 50000, 200, trust = 0)$buy), 0)
 })
 cat("ok\n")
+test_that("the width correction finds a known error and leaves a right width alone", {
+  set.seed(5); n <- 6000; close <- as.numeric(as.POSIXct("2024-01-01 01:00", tz = "UTC")) + 3600 * seq_len(n); v <- 1e-5
+  wk <- day_type(close) == "weekend"; true_sd <- ifelse(wk, .8, 1) * sqrt(v)
+  d <- tibble(close, left = 30, spot = 50000, var = v, settle = 50000 * exp(rt(n, 4) * sqrt(2 / 4) * true_sd))
+  cal <- fit_calibration(d, types = c("weekday", "weekend")); expect_equal(cal$scale[cal$type == "weekday"], 1, tolerance = .04); expect_equal(cal$scale[cal$type == "weekend"], .8, tolerance = .05)
+  expect_equal(cal$nu[cal$type == "weekday"], 4, tolerance = .8)
+  w <- fit_calibration(d); expect_equal(w$scale[w$type == "weekday"], 1); expect_equal(w$nu[w$type == "weekday"], 5)   # weekdays are left alone
+  # The hour that closes at midnight belongs to Sunday; the one closing at 1am, to Monday.
+  expect_equal(day_type(as.numeric(as.POSIXct(c("2026-12-26 12:00", "2026-12-28 00:00", "2026-12-28 01:00"), tz = "America/New_York"))), c("weekend", "weekend", "weekday"))
+  c <- calibration_for(data.frame(left = c(15, 30), type = "weekday", scale = c(.9, 1.1), nu = c(4, 6)), c(15, 30, 20, 90), rep(as.numeric(as.POSIXct("2026-12-29 12:00", tz = "UTC")), 4))
+  expect_equal(c[, "scale"], c(.9, 1.1, exp(log(.9) + log(20 / 15) / log(2) * log(1.1 / .9)), 1.1)); expect_equal(inside_expected(1e6), pnorm(1) - pnorm(-1), tolerance = 1e-4)
+})

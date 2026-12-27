@@ -1,13 +1,14 @@
 #!/usr/bin/env Rscript
 # Predicts the next hourly settlement and decides what to buy. It never places orders: decisions are saved as paper trades.
 #   Rscript research/model/predict.R           predict and decide now (5 to 60 minutes before the hour)
-#   Rscript research/model/predict.R score     how the saved paper trades have done
+#   Rscript research/model/predict.R score [file]    how the saved paper trades have done
 source("research/history/sources.R"); source("research/model/functions.R"); o <- model_settings
-args <- commandArgs(trailingOnly = TRUE); dir <- file.path("data", "history"); log_file <- file.path("data", "paper_trades.csv")
+args <- commandArgs(trailingOnly = TRUE); dir <- file.path("data", "history"); log_file <- Sys.getenv("PAPER_LOG", file.path("data", "paper_trades.csv"))
 usd <- function(x) paste0("$", formatC(x, format = "f", digits = 0, big.mark = ",")); cents <- function(x) ifelse(is.na(x), "-", sprintf("%.1f\u00a2", 100 * x))
 has <- function(f) function(b) grepl(paste0('"', f, '"'), b, fixed = TRUE)
 
 if (identical(args[1], "score")) {
+  if (length(args) > 1) log_file <- args[2]
   if (!file.exists(log_file)) stop("no paper trades saved yet")
   d <- read.csv(log_file); d <- d[d$close < as.numeric(Sys.time()) - 300, ]; if (!nrow(d)) { cat("Nothing has settled yet.\n"); quit(status = 0) }
   value <- function(ev) { for (tier in c("markets", "historical/markets")) {
@@ -15,11 +16,21 @@ if (identical(args[1], "score")) {
     if (NROW(m)) return(suppressWarnings(as.numeric(m$expiration_value[1]))) }; NA_real_ }
   ev <- unique(d$event); d$settled <- vapply(ev, value, 0)[match(d$event, ev)]
   d$profit <- ifelse(d$side == "", NA, as.numeric((d$settled > d$strike) == (d$side == "YES")) - d$cost)
-  print(d[, c("event", "minutes_left", "center", "width", "settled", "side", "strike", "cost", "profit")], row.names = FALSE)
-  z <- (d$settled - d$center) / d$width; t <- d$profit[!is.na(d$profit)]
-  cat(sprintf("\nSettled within one width of the prediction: %.0f%% (about 75%% is normal).\n", 100 * mean(abs(z) < 1, na.rm = TRUE)))
-  if (length(t)) cat(sprintf("Paper trades: %d. Average result after fees: %s per contract.\n", length(t), cents(mean(t))))
-  if (length(t) < 300) cat("Far too few to judge: aim for hundreds of different hours.\n")
+  d$when <- ifelse(d$minutes_left > 22, "about 30 min", "about 15 min")
+  if (is.null(d$version)) d$version <- 1
+  d$version[is.na(d$version)] <- 1; if (is.null(d$nu)) d$nu <- o$nu; d$nu[is.na(d$nu)] <- o$nu
+  print(tail(d[, c("event", "minutes_left", "center", "width", "settled", "side", "strike", "cost", "profit")], 20), row.names = FALSE)
+  d$inside <- abs(d$settled - d$center) < d$width; hours <- round((max(d$close) - min(d$close)) / 3600) + 1
+  cat(sprintf("\nHours covered: %d of %d. Settled within one width of the prediction: %.0f%% (a correct width gives about %.0f%%).\n",
+              length(ev), hours, 100 * mean(d$inside, na.rm = TRUE), 100 * mean(inside_expected(d$nu[!is.na(d$inside)]))))
+  # Both times of an hour bet on the same settlement, so they are reported apart and never added together.
+  # Each model version is reported apart too. Version 2 added the weekend correction.
+  for (v in sort(unique(d$version))) for (w in unique(d$when)) { k <- d$version == v & d$when == w; t <- d$profit[k & !is.na(d$profit)]; n <- length(t)
+    if (!any(k)) next
+    cat(sprintf("version %d, %s before: %d decisions, %d trades", v, w, sum(k), n))
+    if (n >= 30) { e <- 2 * sd(t) / sqrt(n); cat(sprintf(", average after fees %s per contract, likely between %s and %s", cents(mean(t)), cents(mean(t) - e), cents(mean(t) + e))) } else if (n) cat(sprintf(", average after fees %s per contract", cents(mean(t))))
+    cat("\n") }
+  if (length(ev) < 300) cat("Too few hours to judge yet: aim for several hundred.\n")
   quit(status = 0)
 }
 
@@ -41,12 +52,14 @@ spot <- mean(c(mid(tick[1]), mid(tick[2]))); k <- jsonlite::fromJSON(tick[3])$ma
 if (!NROW(k)) stop("no open Kalshi event settles at the next hour")
 k <- k[order(k$floor_strike), ]; q <- function(x, empty) { v <- as.numeric(x); ifelse(v == empty, NA, v) }
 # No direction signal has passed its test (direction.R), so the prediction is centered on BTC's price now.
-center <- spot; width <- spot * sqrt(var); left <- (close - as.numeric(Sys.time())) / 60
-d <- decide(k$floor_strike, q(k$yes_bid_dollars, 0), q(k$yes_ask_dollars, 1), center, width)
+left <- (close - as.numeric(Sys.time())) / 60
+cal <- if (is.null(model$calibration)) c(scale = 1, nu = o$nu) else calibration_for(model$calibration, left, close)[1, ]
+center <- spot; width <- spot * sqrt(var) * cal[["scale"]]; nu <- cal[["nu"]]
+d <- decide(k$floor_strike, q(k$yes_bid_dollars, 0), q(k$yes_ask_dollars, 1), center, width, nu = nu)
 kf <- fit_ladder(d$strike, d$bid, d$ask, nu = o$nu)
 
 cat(sprintf("%s, %.0f minutes left. BTC is %s.\n", k$event_ticker[1], left, usd(spot)))
-cat(sprintf("Prediction: %s, give or take %s.", usd(center), usd(width)))
+cat(sprintf("Prediction: %s, give or take %s%s.", usd(center), usd(width), if (nu < o$nu - .01) ", with weekend tails" else ""))
 cat(if (isTRUE(kf$ok)) sprintf("   Kalshi implies: %s, give or take %s.\n\n", usd(kf$mean), usd(kf$sd)) else "\n\n")
 show <- d[order(abs(d$strike - center))[seq_len(min(10, nrow(d)))], ]; show <- rbind(show, d[d$buy & !d$strike %in% show$strike, ]); show <- show[order(show$strike), ]
 print(data.frame(above = usd(show$strike + .01), chance = sprintf("%.0f%%", 100 * show$model_yes), kalshi_bid = cents(show$bid), kalshi_ask = cents(show$ask),
@@ -56,5 +69,9 @@ cat(if (none) "\nDecision: don't buy. No contract is worth its price.\n" else
   sprintf("\nDecision (paper only): buy %s on \"above %s\" at %s including the fee. The model gives it %.0f%%.\n", b$side, usd(b$strike + .01), cents(b$cost), 100 * b$p_win))
 row <- data.frame(made = round(now), event = k$event_ticker[1], close, minutes_left = round(left, 1), spot = round(spot, 2), center = round(center, 2), width = round(width, 2),
                   kalshi_center = round(kf$mean, 2), kalshi_width = round(kf$sd, 2), side = if (none) "" else b$side, strike = if (none) NA else b$strike,
-                  cost = if (none) NA else round(b$cost, 4), p_win = if (none) NA else round(b$p_win, 4))
+                  cost = if (none) NA else round(b$cost, 4), p_win = if (none) NA else round(b$p_win, 4), nu = round(nu, 3), version = if (is.null(model$version)) 1 else model$version)
+# Older files lack the newer columns; add them as empty so every decision stays in one file.
+if (file.exists(log_file) && !identical(names(read.csv(log_file, nrows = 1)), names(row))) {
+  old <- read.csv(log_file); write.csv(bind_rows(old, row[0, ])[, names(row)], log_file, row.names = FALSE)
+}
 write.table(row, log_file, append = file.exists(log_file), sep = ",", row.names = FALSE, col.names = !file.exists(log_file))

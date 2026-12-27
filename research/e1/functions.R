@@ -1,4 +1,4 @@
-# E1 calculations (docs/COMPLETE-PLAN.md, Section 9). No file access here, so tests can use made-up markets.
+# E1 calculations. No file access here, so tests can use made-up markets.
 # Times are seconds, prices are dollars, and everything is timed by when our server received it.
 suppressMessages({ library(dplyr); library(pricingcore) })
 

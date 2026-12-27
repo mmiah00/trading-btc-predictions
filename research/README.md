@@ -55,6 +55,7 @@ Converter tests: `Rscript research/convert/tests/test_decode.R`
 
 ```bash
 Rscript research/history/update.R       # get the latest history
+Rscript research/volatility/e5.R        # past forecasts, which the weekend correction is fitted on
 Rscript research/model/fit.R            # fit the model; repeat about once a month
 Rscript research/model/predict.R        # predict the next hour and decide
 Rscript research/model/predict.R score  # how past decisions have done
@@ -64,9 +65,24 @@ Rscript research/model/predict.R score  # how past decisions have done
 
 - **Center:** BTC's current price. No direction signal has passed its test yet.
 - **Width:** the volatility forecast with volume (`har_volume`, below).
+- **Weekend correction:** on weekends BTC usually moves less than its volatility suggests, but sometimes much more, so weekend predictions get fatter tails. `Rscript research/model/calibrate.R` tests this on past months, each corrected using only earlier ones. It helped on weekends at every horizon and hurt slightly on weekdays, so weekdays are left alone.
 - **Decision:** buy when the model's chance is higher than the full cost, including the fee, by at least 1 cent. This gives the model full trust; how much it deserves is being measured, so treat the results as practice.
 
 `Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later.
+
+### Paper trading on the server
+
+```bash
+research/model/deploy/deploy.sh <server-ip>     # install or update
+research/model/deploy/results.sh <server-ip>    # copy the decisions here and score them
+```
+
+The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
+
+- After refitting the model, run `deploy.sh` again.
+- To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
+- To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`
+- For an alert when decisions stop, make another healthchecks.io check (period 45 minutes, grace 60), and add `PAPER_PING_URL=...` to `recorder/deploy/ops.env`. Then run `recorder/deploy/deploy_ops.sh`.
 
 Tests: `Rscript research/model/tests/test_model.R`
 

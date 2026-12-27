@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 # E1: how fast does Kalshi catch up after BTC moves, and is what's left worth more than fees and spread?
-# The question, method, and decision rule are in docs/COMPLETE-PLAN.md, Section 9.
+# Decide only with two weeks of data: see research/README.md.
 #   Rscript research/e1/e1.R [parquet_dir] [last close date to include, UTC, such as 2027-01-05]
 # Use the date to keep the last weeks unseen until the final check.
 source("research/load.R"); source("research/e1/functions.R")

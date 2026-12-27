@@ -1,5 +1,5 @@
 #pragma once
-// Layer 1 pricing (COMPLETE-PLAN.md, Section 6.2): the distribution of a KXBTCD settlement
+// Layer 1 pricing: the distribution of a KXBTCD settlement
 // average, and P(settlement > strike). Shared by the live engine and, through Rcpp, by R.
 //
 // Time is measured backwards from the close T. "Second u" is the one-second step ending at
@@ -42,7 +42,7 @@ inline int prints_left(double tau, const Window& w) {
 // tau:      seconds to the close; may be fractional
 // sum_obs, n_obs: window prints received so far. Published prints that have not arrived
 //           (n_obs lower than expected) are filled in with spot.
-// rel_err2: relative variance of our index source against the true index (e^2 in the plan)
+// rel_err2: relative variance of our index source against the true index
 inline Settlement settlement(double spot, double tau, VarianceCurve var, double sum_obs = 0, int n_obs = 0,
                              double rel_err2 = 0, const Window& w = {}) {
     if (!(spot > 0) || !std::isfinite(spot)) throw std::invalid_argument("spot must be positive");

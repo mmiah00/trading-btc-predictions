@@ -18,7 +18,8 @@ fetch <- function(urls, per_sec, ok = function(body) TRUE, steady = FALSE) {
       dir <- tempfile("fetch"); dir.create(dir); files <- file.path(dir, todo); cfg <- file.path(dir, "cfg")
       writeLines(sprintf('url = "%s"\noutput = "%s"', urls[todo], files), cfg)
       codes <- suppressWarnings(system2("curl", c("-sS", "--compressed", if (steady) c("--rate", paste0(per_sec, "/s")) else c("-Z", "--parallel-max", "4"), "-m", "60", "-A", "market-data-research/1.0",
-        "-w", shQuote("%{filename_effective} %{http_code}\\n"), "-K", cfg), stdout = TRUE, stderr = FALSE))
+        "-w", shQuote("%{filename_effective} %{http_code}\\n"), "-K", cfg), stdout = TRUE, stderr = FALSE,
+        timeout = 120 + ceiling(3 * length(todo) / per_sec)))   # curl can hang after the computer sleeps
       good <- sub(" 200$", "", grep(" 200$", codes, value = TRUE))
       for (i in seq_along(todo)) if (files[i] %in% good) {
         body <- paste(readLines(files[i], warn = FALSE, encoding = "UTF-8"), collapse = "")

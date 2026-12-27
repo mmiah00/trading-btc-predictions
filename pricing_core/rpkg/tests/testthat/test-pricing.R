@@ -1,13 +1,13 @@
 v50 <- vol_to_var(0.5)
 
-# The formula written out second by second, straight from the plan, with none of the shortcuts.
+# The formula written out second by second, with none of the shortcuts.
 brute_sd <- function(spot, tau, var_of_second, w = 60, off = 1, e2 = 0) {
   u <- 0:(tau - 1)
   n <- pmin(w, pmax(0, u - off + 1))
   spot * sqrt(sum(var_of_second(u) * (n / w)^2) + e2)
 }
 
-test_that("matches the plan's formula second by second", {
+test_that("matches the formula second by second", {
   for (off in 0:1) for (tau in c(1, 2, 5, 15, 59, 60, 61, 62, 119, 120, 121, 300, 3600)) {
     d <- settlement_dist(50000, tau, v50, last_print_offset = off)
     expect_equal(d$sd, brute_sd(50000, tau, function(u) rep(v50, length(u)), off = off))
@@ -45,7 +45,7 @@ test_that("agrees with simulated settlements", {
   }
 })
 
-test_that("reproduces the plan's worked numbers", {
+test_that("reproduces the worked numbers", {
   # 15 seconds left at 50% volatility: about $2-3 of uncertainty.
   d <- settlement_dist(50000, 15, v50, sum_obs = 45 * 50000, n_obs = 45, last_print_offset = 0)
   expect_true(d$sd > 2 && d$sd < 3)

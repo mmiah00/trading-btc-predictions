@@ -33,7 +33,7 @@ compare <- function(new, old, d = rep(TRUE, nrow(f))) bind_rows(lapply(o$left, f
   tibble(new, old, left = h, qlike_change = sprintf("%+.4f (%+.4f to %+.4f)", a[1], a[2], a[3]), score_change = sprintf("%+.4f (%+.4f to %+.4f)", b[1], b[2], b[3]),
          better = a[3] < 0 && b[2] > 0)
 }))
-cat("\nHead to head, with 95% intervals. better: improves BOTH measures beyond doubt, the plan's rule for keeping it.\n")
+cat("\nHead to head, with 95% intervals. better: improves BOTH measures beyond doubt, the rule for keeping it.\n")
 show(bind_rows(compare("har", "ewma"), compare("har_season", "har"), compare("har_volume", "har_season"), compare("volume_clock", "har_season")))
 
 cat("\nForecast error (qlike) by year, averaged over minutes left\n")

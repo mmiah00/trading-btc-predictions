@@ -1,4 +1,4 @@
-# Compares our forecasts with Kalshi's past prices (docs/COMPLETE-PLAN.md, Sections 6.8 and 7).
+# Compares our forecasts with Kalshi's past prices.
 suppressMessages({ library(dplyr); library(pricingcore) })
 
 # Fixed before looking at any prices.
@@ -39,24 +39,29 @@ by_event <- function(x, event, draws = 1000) {
 
 # One row per event, minutes left, and strike: the quote at that moment, Kalshi's fitted curve, and our probabilities.
 #   candles: event, close, strike, won, end, bid, ask (dollars; NA where a side is empty)
-#   forecasts: close, left, spot, actual, and our variance forecast `var`
+#   forecasts: close, left, spot, actual, our variance forecast `var`, and optionally our tail setting `nu`
 build_tests <- function(candles, forecasts, o = test_settings) {
   out <- lapply(o$left, function(h) {
     f <- forecasts |> filter(left == h)
     quote_at <- function(shift) candles |> filter(end <= close - 60 * h + shift, end > close - 60 * h + shift - 180) |>
       arrange(end) |> group_by(event, strike) |> slice_tail(n = 1) |> ungroup()
     now <- quote_at(0); soon <- quote_at(60) |> select(event, strike, bid_next = bid, ask_next = ask)
-    d <- now |> inner_join(f |> select(close, left, spot, actual, var), by = "close") |> left_join(soon, by = c("event", "strike"))
+    d <- now |> inner_join(f |> select(close, left, spot, actual, var, any_of("nu")), by = "close") |> left_join(soon, by = c("event", "strike"))
     d |> group_by(event) |> filter(strike %in% pick_strikes(strike, spot[1], spot[1] * sqrt(var[1]), o)) |> ungroup()
   })
   d <- bind_rows(out) |> arrange(close, left, strike) |> mutate(id = close * 100 + left)
   f <- fit_ladders(d$id, d$strike, d$bid, d$ask, nu = o$nu)
   d <- d |> inner_join(f |> filter(ok, !crossed) |> select(id, center = mean, width = sd), by = "id") |>
     mutate(var_market = (width / center)^2, z = (center - strike) / width, mid = (bid + ask) / 2)
-  p <- function(center, var) shape_cdf((center - d$strike) / (center * sqrt(var)), o$nu)
+  p <- function(center, var, nu = o$nu) {   # nu may differ by row (weekend correction)
+    z <- (center - d$strike) / (center * sqrt(var)); nu <- rep_len(nu, length(z)); out <- numeric(length(z))
+    for (u in unique(nu)) { k <- nu == u; out[k] <- shape_cdf(z[k], u) }
+    out
+  }
+  ours <- if ("nu" %in% names(d)) d$nu else o$nu
   d$p_market <- p(d$center, d$var_market)
-  d$p_model <- p(d$spot, d$var)             # our center and our width
-  d$p_width <- p(d$center, d$var)           # Kalshi's center and our width: isolates volatility
+  d$p_model <- p(d$spot, d$var, ours)       # our center and our width
+  d$p_width <- p(d$center, d$var, ours)     # Kalshi's center and our width: isolates volatility
   d$bucket <- cut(abs(d$z), c(0, .5, 1.5, Inf), c("near", "middle", "far"), include.lowest = TRUE)
   d
 }

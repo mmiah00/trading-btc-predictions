@@ -1,16 +1,18 @@
 #!/usr/bin/env Rscript
 # Does our volatility forecast know anything Kalshi's prices don't?
-#   Rscript research/market_test/report.R [folder]
+#   Rscript research/market_test/report.R [folder] [--corrected]
+# --corrected uses the forecasts with the weekend correction, from research/model/calibrate.R.
 source("research/market_test/functions.R")
-args <- commandArgs(trailingOnly = TRUE); dir <- if (length(args)) args[1] else file.path("data", "history")
+args <- commandArgs(trailingOnly = TRUE); corrected <- "--corrected" %in% args; args <- setdiff(args, "--corrected")
+dir <- if (length(args)) args[1] else file.path("data", "history")
 o <- test_settings
 show <- function(d) print(as.data.frame(d), row.names = FALSE)
 ci <- function(x, event, k = 1, f = "%+.4f (%+.4f to %+.4f)") { v <- by_event(x, event) * k; sprintf(f, v[1], v[2], v[3]) }
 candles <- bind_rows(lapply(list.files(file.path(dir, "kalshi_candles"), "\\.parquet$", full.names = TRUE), arrow::read_parquet))
-f <- readRDS(file.path(dir, "volatility_forecasts.rds")); f$var <- f[[o$model]]
+f <- if (corrected) readRDS(file.path(dir, "calibrated_forecasts.rds")) |> mutate(var = .data[[o$model]] * scale^2) else readRDS(file.path(dir, "volatility_forecasts.rds")) |> mutate(var = .data[[o$model]])
 d <- add_blend(build_tests(candles, f))
-saveRDS(d, file.path(dir, "market_test.rds"))
-cat(sprintf("%d of %d sampled events, %d strike prices. Forecast: %s\n", n_distinct(d$event), o$events, nrow(d), o$model))
+saveRDS(d, file.path(dir, if (corrected) "market_test_corrected.rds" else "market_test.rds"))
+cat(sprintf("%d of %d sampled events, %d strike prices. Forecast: %s%s\n", n_distinct(d$event), o$events, nrow(d), o$model, if (corrected) ", with the weekend correction" else ""))
 
 e <- d |> distinct(event, close, left, spot, center, actual, var, var_market)
 ql <- function(a, f) { r <- a / f; r - log(r) - 1 }
@@ -40,7 +42,7 @@ blend_weight <- function(x, draws = 200) {
 }
 show(bind_rows(lapply(o$left, function(h) { v <- blend_weight(d[d$left == h, ]); tibble(left = h, ours = sprintf("%.2f (%.2f to %.2f)", v[1], v[3], v[4]), kalshi = round(v[2], 2)) })))
 b <- d[!is.na(d$p_blend), ]
-cat("\n   Blend fitted on earlier months only: log loss minus Kalshi's. The plan's gate needs this below 0, interval included.\n")
+cat("\n   Blend fitted on earlier months only: log loss minus Kalshi's. To pass, this must be below 0, interval included.\n")
 if (nrow(b)) show(b |> mutate(x = log_loss(p_blend, won) - base) |> group_by(left) |> summarise(events = n_distinct(event), change = ci(x, event), average_weight = round(mean(a), 2)) |> arrange(-left))
 
 cat(sprintf("\n4. Pretend trades: cents per contract after fees, held to settlement, when the edge looks bigger than %.0f cent\n", 100 * o$buffer))

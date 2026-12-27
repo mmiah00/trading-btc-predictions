@@ -1,4 +1,4 @@
-# Loads the BTC history downloaded by update.R (evaluation track A in docs/COMPLETE-PLAN.md).
+# Loads the BTC history downloaded by update.R.
 #   source("research/history/history.R")
 #   m <- load_minutes()        # one row per minute
 #   h <- load_hours(m)         # one row per hourly settlement

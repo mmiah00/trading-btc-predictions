@@ -1,5 +1,5 @@
 #pragma once
-// Exponentially weighted variance per second, the first volatility benchmark (Section 6.4).
+// Exponentially weighted variance per second, the first volatility benchmark.
 #include <cmath>
 #include <limits>
 #include <stdexcept>

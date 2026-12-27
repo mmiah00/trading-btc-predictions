@@ -43,7 +43,7 @@ annual_vol(implied_variance(f$sd, spot = 49500, tau = 900))
 ## Conventions
 
 - `tau` is seconds to the close, and may be fractional. Variance is per second.
-- `last_print_offset` sets which 60 prints are averaged: `1` (default) for T-60 to T-1, `0` for T-59 to T. The plan assumed 0; the first settlement checked matched 1. Confirm with `research/settlement_window.R`.
+- `last_print_offset` sets which 60 prints are averaged: `1` (default) for T-60 to T-1, `0` for T-59 to T. The first settlement checked matched 1. Confirm with `research/settlement_window.R`.
 - Inside the final minute, pass the prints received so far as `sum_obs` and `n_obs`.
 - A missing input gives `NA`. An impossible one stops with an error.
 

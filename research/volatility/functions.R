@@ -1,4 +1,4 @@
-# Volatility forecasts for the time left before an hourly settlement (docs/COMPLETE-PLAN.md, Section 6.4).
+# Volatility forecasts for the time left before an hourly settlement.
 # Everything a forecast uses is known at the moment it is made; fitted parts use only earlier months.
 suppressMessages(library(dplyr))
 vol_settings <- list(left = c(60, 30, 15, 5), lags = c(5, 15, 60, 1440, 10080), season_days = 365, nu = 5,

@@ -30,6 +30,12 @@ test_that("quotes come from the right minute, never later", {
   d <- build_tests(cand, tibble(close = cl, left = 15, spot = 70000, actual = 1e-6, var = 5e-6), modifyList(test_settings, list(left = 15)))
   expect_equal(d$bid[d$strike == 70000], .5); expect_equal(d$bid_next[d$strike == 70000], .51)
 })
+test_that("a tail setting per row is used row by row", {
+  cl <- 1770000000; k <- seq(69800, 70200, 100); cand <- tibble(event = "E", close = cl, strike = k, won = 1, end = cl - 900, bid = c(.8, .7, .5, .3, .1), ask = bid + .02)
+  f <- tibble(close = cl, left = 15, spot = 70000, actual = 1e-6, var = 5e-6); s <- modifyList(test_settings, list(left = 15))
+  a <- build_tests(cand, f |> mutate(nu = 3), s); b <- build_tests(cand, f, s)
+  expect_equal(a$p_model, shape_cdf((70000 - k) / (70000 * sqrt(5e-6)), 3)); expect_false(isTRUE(all.equal(a$p_model, b$p_model)))
+})
 test_that("trades pay the ask, the fee, and settle correctly", {
   d <- tibble(bid = c(.40, .40, .40), ask = c(.42, .42, .42), bid_next = c(.40, .40, .50), ask_next = c(.42, .60, .52), won = c(1, 0, 1))
   expect_equal(trade(d, rep(.5, 3)), d$won - .42 - fee(.42, 100)); expect_true(all(is.na(trade(d, rep(.41, 3)))))

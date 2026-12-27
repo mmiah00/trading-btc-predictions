@@ -1,0 +1,10 @@
+[Unit]
+Description=Paper trading decision (schedule)
+
+[Timer]
+OnCalendar=*:30:10
+OnCalendar=*:45:10
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
