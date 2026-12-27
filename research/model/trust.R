@@ -43,7 +43,8 @@ for (name in c("model alone", "trusted")) {
     day <- tapply(x$usd, format(as.POSIXct(x$close - 1, origin = "1970-01-01", tz = "America/New_York"), "%Y-%m-%d"), sum)
     days[[length(days) + 1]] <- tibble(using = name, left = h, days_traded = length(day), losing_days = sprintf("%.0f%%", 100 * mean(day < 0)),
       worst_day = sprintf("%+.2f", min(day)), best_day = sprintf("%+.2f", max(day))) } }
-cat(sprintf("\nPretend trades with paper trading's rule for a $%.0f account: a quarter of the Kelly stake, at most $%.2f on one event.\n", o$bankroll, o$bankroll * o$event_cap))
+cat(sprintf("\nPretend trades with paper trading's rule for a $%.0f account: %s, at most $%.2f on one event.\n", o$bankroll,
+            if (is.null(o$fixed)) "a quarter of the Kelly stake" else sprintf("%d contract%s per trade", o$fixed, if (o$fixed == 1) "" else "s"), o$bankroll * o$event_cap))
 cat("Cents per contract and dollars per trade are after fees, with 95% intervals over events. Total is in dollars.\n")
 print(as.data.frame(bind_rows(rows)), row.names = FALSE)
 cat("\nBy day (US Eastern), in dollars, on days with a trade:\n"); print(as.data.frame(bind_rows(days)), row.names = FALSE)

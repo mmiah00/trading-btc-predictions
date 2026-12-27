@@ -5,7 +5,8 @@ model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.0
                        holdout = "2026-11-01", train_months = 12,
                        near = 0.5,         # strikes closer than this many Kalshi widths are not traded until a speed or direction test passes (Decision 4)
                        bankroll = 25,      # dollars in the account (Decision 69)
-                       kelly = 0.25,       # share of the Kelly stake (Section 12)
+                       fixed = 1,          # at $25, one contract per trade (Decision 73); NULL sizes by Kelly instead, for a larger account
+                       kelly = 0.25,       # share of the Kelly stake when fixed is NULL (Section 12)
                        event_cap = 0.04)   # most that can be lost on one event, as a share of the bankroll: $1 of $25
 fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
 
@@ -71,12 +72,13 @@ pick_trade <- function(d, trust = 1, allowed = TRUE, o = model_settings, bankrol
   d
 }
 
-# How many contracts: a quarter of the Kelly stake, rounded to the nearest whole contract, and never more than event_cap
-# of the bankroll at risk (Section 12). Rounding up from half a contract means a single contract can be up to half Kelly.
-#   cost: per contract, including the fee for one contract.
+# How many contracts, never more than event_cap of the bankroll at risk (Section 12). At $25 (Decision 73), a fixed
+# number: quarter Kelly is under one contract for most edges, so it would only decide between one contract and none.
+# With fixed = NULL, a quarter of the Kelly stake rounded to whole contracts, for when the bankroll has grown.
+#   cost: per contract, including the fee for one contract. The edge rule (buffer) is applied before this, in pick_trade.
 size_trade <- function(p_win, cost, bankroll = o$bankroll, o = model_settings) {
-  stake <- bankroll * o$kelly * (p_win - cost) / (1 - cost)
-  pmax(0, pmin(round(stake / cost), floor(bankroll * o$event_cap / cost)))
+  n <- if (is.null(o$fixed)) round(bankroll * o$kelly * (p_win - cost) / (1 - cost) / cost) else ifelse(p_win > cost, o$fixed, 0)
+  pmax(0, pmin(n, floor(bankroll * o$event_cap / cost)))
 }
 decide <- function(strikes, bid, ask, center, width, trust = 1, o = model_settings, nu = o$nu, allowed = TRUE)
   pick_trade(tibble(strike = strikes, bid, ask, model_yes = shape_cdf((center - strikes) / width, nu)), trust, allowed, o)

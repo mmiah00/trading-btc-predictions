@@ -60,6 +60,8 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/e1/e1.R`: experiment E1, how fast Kalshi catches up after BTC moves (below)
 - `Rscript research/e7s/e7s.R`: experiment E7-S, whether exchange prices and order flow predict the index 1 to 60 seconds ahead (below)
 - `Rscript research/nowcast/nowcast.R`: which live price is closest to Kalshi's index right now (below)
+- `Rscript research/market_test/buckets.R`: the Kalshi comparison broken down by strike position (near, middle, far), with one-contract fees
+- `Rscript research/longshot/longshot.R`: experiment E9, whether buying NO on cheap upside strikes pays (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -83,8 +85,8 @@ Rscript research/model/predict.R score  # how past decisions have done
 - **Skipped strikes:** strikes within half a Kalshi width of Kalshi's own center are not traded, because near the money only speed or a direction signal could give an edge, and neither has passed its test. If Kalshi's prices can't be fitted, or are crossed across strikes, nothing is traded.
 - **Release hours:** no trade in an hour that contains a CPI report, a jobs report, or an FOMC statement or press conference (`calendar/releases.csv`). BTC moves 6 to 30 times more than usual in the 5 minutes after these, and the volatility forecast doesn't know that yet (see E5 below).
 - **Decision:** buy when the trusted chance is higher than the full cost of one contract, including the fee, by at least 1 cent.
-- **How many:** sized for a $25 account (`bankroll` in `model/functions.R`): a quarter of the Kelly stake, rounded to whole contracts, with at most $1 at risk on one event. Most trades are one to three contracts. Kalshi rounds the fee up to the cent on each order, which costs small orders more per contract.
-- **On past prices:** with $25, this traded in about one hour in six. Over six months it made +$6.34 deciding 30 minutes before and −$2.63 deciding 15 minutes before, and neither is clearly different from zero. The worst day lost $0.93. Treat the results as practice.
+- **How many:** one contract per trade, with at most $1 at risk on one event (`fixed` and `event_cap` in `model/functions.R`). At $25 a quarter of the Kelly stake is less than one contract for most edges, so Kelly sizing is switched off until the account is bigger (`fixed = NULL` turns it back on). Kalshi rounds the fee up to the cent on each order, which costs one-contract orders the most per contract, and every cost here uses that fee.
+- **On past prices:** with $25 and one contract per trade, this traded in about one hour in six. Over six months it made +$5.68 deciding 30 minutes before and −$5.04 deciding 15 minutes before, and neither is clearly different from zero. The worst day lost $0.94. Treat the results as practice.
 
 `Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later. `flow.R` does the same for buying and selling pressure on Coinbase, from trades downloaded by `flow_download.R`. Neither found anything that predicts the last 15 minutes.
 
@@ -99,7 +101,7 @@ research/model/deploy/results.sh <server-ip>    # copy the decisions here and sc
 
 The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
 
-- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 added the relayed-index center and the skipped release hours).
+- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 the relayed-index center and the skipped release hours; version 5 one contract per trade).
 - The release calendar runs to December 2027. From 45 days before it ends, each decision prints a warning; add the next year's dates to `calendar/releases.csv` and run `deploy.sh` again.
 - To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
 - To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`
@@ -185,6 +187,8 @@ These scores compare models with each other. They say nothing yet about beating 
 
 `Rscript research/volatility/releases.R` tests widening the forecast before each release by how much past releases of the same kind moved BTC (`w_release` in the registry). Both versions tried failed their rule. Across release hours the width was far closer to right (outcomes beyond 2 widths fell from 19% to 3%), but it overshot for FOMC and CPI, and the overall gain was not clearly above zero. So release hours are skipped instead of traded with a wider forecast.
 
+`Rscript research/volatility/season.R` tests a smaller change (`w_season_v2`): fitting the time-of-day pattern without release days, which otherwise make ordinary weekdays look busier at 8:30 and 2:00 ET. It narrowed those hours by 1.5% and the gain was not clearly above zero, so it failed too.
+
 Tests: `Rscript research/volatility/tests/test_volatility.R`, `Rscript research/calendar/tests/test_calendar.R`
 
 ## Nowcast: where the index is now
@@ -198,3 +202,17 @@ The settlement is an average of Kalshi's index, but that index is computed from 
 | Median of all exchanges recorded | +$1.81 | $3.56 | |
 
 Kalshi's own relay is far closer, so the model centers on it. The exchange average runs about $2 high, mainly because Bitstamp and Coinbase trade above the index; on the settlement average that is about 0.4 basis points.
+
+## E9: the longshot bias
+
+A published study of daily KXBTCD markets found that upside strikes priced 2 to 35 cents settled YES about 3 points less often than their price said. E9 tests whether the hourly markets do the same, by buying one NO contract on every such strike 30 and 15 minutes before settlement, at the price shown, paying the one-contract fee. It needs no model.
+
+```bash
+Rscript research/longshot/download.R    # every event from February to November 2026; about 5 hours, safe to stop and rerun
+Rscript research/longshot/longshot.R    # the registered test, February to October
+```
+
+The rule (`b_longshot_taker` in the registry) was fixed before any of these prices were looked at. November is downloaded but kept for one confirmation run, only if the test passes (`--confirm`, logged in `registry/holdout.csv`). The resting-order version waits for two weeks of recorded order books.
+
+Tests: `Rscript research/longshot/tests/test_longshot.R`
+

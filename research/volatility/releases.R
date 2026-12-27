@@ -3,13 +3,14 @@
 #   Rscript research/volatility/releases.R [folder] [--v1] [--final]
 # Compares har_volume with and without J on the registered months (2025-03 to 2026-10, each fitted on earlier data),
 # by the rule in research/registry/features.csv. Tests w_release_v2; --v1 repeats the rejected w_release.
-# --final scores the held-out period from 2026-11-01. Use it once, after this test, and change nothing because of it.
+# --final scores the confirmation stretch (November 2026). Use it once, after this test passes, log the run in
+# research/registry/holdout.csv, and change nothing because of it.
 source("research/history/history.R"); source("research/volatility/functions.R"); source("research/calendar/calendar.R")
-holdout <- as.POSIXct("2026-11-01", tz = "UTC"); from <- as.POSIXct("2025-03-01", tz = "UTC")   # as registered
+holdout <- as.POSIXct("2026-11-01", tz = "UTC"); confirm_end <- as.POSIXct("2026-12-01", tz = "UTC"); from <- as.POSIXct("2025-03-01", tz = "UTC")   # as registered
 args <- commandArgs(trailingOnly = TRUE); final <- "--final" %in% args; v1 <- "--v1" %in% args; args <- setdiff(args, c("--final", "--v1"))
 dir <- if (length(args)) args[1] else file.path("data", "history")
 o <- vol_settings; rel <- load_releases()
-m <- load_minutes(dir); if (!final) m <- m[m$start < as.numeric(holdout), ]
+m <- load_minutes(dir); m <- m[m$start < as.numeric(if (final) confirm_end else holdout), ]
 d <- checkpoints(m, load_hours(m, load_settlements(dir)) |> filter(close <= max(m$start) + 60), o)
 f0 <- forecast_all(m, d, o); f1 <- forecast_all(m, d, o, releases = rel, j_inputs = v1)
 f <- f0 |> mutate(with_j = f1$har_volume)

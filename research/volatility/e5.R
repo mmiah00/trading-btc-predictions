@@ -1,14 +1,15 @@
 #!/usr/bin/env Rscript
 # E5: compares volatility forecasts, including whether trading volume adds anything.
 #   Rscript research/volatility/e5.R [folder] [--final]
-# Results stop at `holdout`. Use --final once, after the choice of model is settled, to see the weeks after it.
+# Results stop at `holdout`. Use --final once, after the choice of model is settled, to see the confirmation stretch
+# (November 2026; research/registry/holdout.csv). Log the run there. Later data is kept for go-live decisions.
 source("research/history/history.R"); source("research/volatility/functions.R")
-holdout <- as.POSIXct("2026-11-01", tz = "UTC")
+holdout <- as.POSIXct("2026-11-01", tz = "UTC"); confirm_end <- as.POSIXct("2026-12-01", tz = "UTC")
 args <- commandArgs(trailingOnly = TRUE); final <- "--final" %in% args; args <- setdiff(args, "--final")
 dir <- if (length(args)) args[1] else file.path("data", "history")
 o <- vol_settings
 m <- load_minutes(dir)
-if (!final) m <- m[m$start < as.numeric(holdout), ]
+m <- m[m$start < as.numeric(if (final) confirm_end else holdout), ]
 f <- forecast_all(m, checkpoints(m, load_hours(m, load_settlements(dir)) |> filter(close <= max(m$start) + 60)), o)
 f <- f[complete.cases(f[, c(models, "actual", "spot", "settle")]) & f$actual > 0, ]   # the same hours for every model
 if (final) f <- f[f$close > as.numeric(holdout), ]

@@ -9,6 +9,18 @@
 3. Every result is recorded, including failures, since testing many inputs makes a lucky pass likely.
 4. Change one thing at a time against the current model. A held-out period is used once.
 
+## Held-out data
+
+No test has used data after 2026-11-01 (checked 2026-12-27: every saved forecast and test stops there, and no `--final` check has run). That data is finite and shared, and every look at it spends some of its value, so it is split:
+
+| Stretch | Events settling | Use |
+|---|---|---|
+| Confirmation | 2026-11-01 to 2026-11-30 | One confirmation run for a test that passed on its registered period. After five uses it is retired, and a new confirmation stretch is taken from data recorded later, never from the go-live stretch |
+| Go-live | 2026-12-01 onward | Only for go-live decisions: Decision 54 and starting Phase 4. Never for confirming a single input or strategy |
+| E7-S | Recorded 2027-01-11 to 2027-01-17 | E7-S's own held-out week (`e7s/functions.R`) |
+
+Every use is a row in `holdout.csv` (date, test, stretch, period, result), written when the run happens, pass or fail. Fitting the model that paper trading uses on all data (`model/fit.R`) is not a test, but it means a go-live check must refit without the go-live stretch.
+
 ## Status
 
 | Status | Meaning |
@@ -28,7 +40,7 @@ The four `active` rows are the core of the model that paper trading uses. Under 
 | Column | Meaning |
 |---|---|
 | `id` | Short name, used in code and results |
-| `family` | volatility, calendar, shape, or direction |
+| `family` | volatility, calendar, shape, direction, or bias (a pricing bias traded directly, not a model input) |
 | `class` | price-derived, market activity, external event, or calendar |
 | `experiment` | The test that judges it |
 | `hypothesis` | Why it should work: who is slow or wrong |

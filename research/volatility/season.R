@@ -3,13 +3,14 @@
 #   Rscript research/volatility/season.R [folder] [--final]
 # Compares har_volume with the current seasonal factor and with one fitted without release windows (no J), on the
 # registered months (2025-03 to 2026-10, each fitted on earlier data), by the rule in research/registry/features.csv.
-# --final scores the held-out period from 2026-11-01. Use it once, after this test, and change nothing because of it.
+# --final scores the confirmation stretch (November 2026). Use it once, after this test passes, log the run in
+# research/registry/holdout.csv, and change nothing because of it.
 source("research/history/history.R"); source("research/volatility/functions.R"); source("research/calendar/calendar.R")
-holdout <- as.POSIXct("2026-11-01", tz = "UTC"); from <- as.POSIXct("2025-03-01", tz = "UTC")   # as registered
+holdout <- as.POSIXct("2026-11-01", tz = "UTC"); confirm_end <- as.POSIXct("2026-12-01", tz = "UTC"); from <- as.POSIXct("2025-03-01", tz = "UTC")   # as registered
 args <- commandArgs(trailingOnly = TRUE); final <- "--final" %in% args; args <- setdiff(args, "--final")
 dir <- if (length(args)) args[1] else file.path("data", "history")
 o <- vol_settings; rel <- load_releases()
-m <- load_minutes(dir); if (!final) m <- m[m$start < as.numeric(holdout), ]
+m <- load_minutes(dir); m <- m[m$start < as.numeric(if (final) confirm_end else holdout), ]
 d <- checkpoints(m, load_hours(m, load_settlements(dir)) |> filter(close <= max(m$start) + 60), o)
 f0 <- forecast_all(m, d, o); f1 <- forecast_all(m, d, o, releases = rel, jump = FALSE)
 f <- f0 |> mutate(without = f1$har_volume)
@@ -57,4 +58,4 @@ cat(sprintf("\nVerdict (w_season_v2%s): %s.", if (final) ", held-out check" else
     if (final) sprintf("Target: score interval %s.\n", if (A$score[3] >= 0) "not entirely below 0" else "entirely below 0") else
       sprintf("Target: score interval %s 0. All without a release: score interval %s.\n", if (A$score[2] > 0) "above" else "not above",
               if (B$score[3] >= 0) "not entirely below 0" else "entirely below 0"))
-if (!final) cat("Confirm once on the held-out period with --final.\n")
+if (!final && passes) cat("Confirm once on the held-out period with --final.\n")

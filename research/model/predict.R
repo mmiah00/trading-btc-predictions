@@ -85,7 +85,8 @@ cat(if (isTRUE(kf$ok)) sprintf("   Kalshi implies: %s, give or take %s.\n", usd(
 if (!fitted) cat(if (isTRUE(kf$crossed)) "Kalshi's quotes are crossed across strikes, so nothing is traded this time.\n" else "Kalshi's prices could not be fitted, so nothing is traded this time.\n")
 if (length(release)) cat(sprintf("A scheduled release falls in this hour (%s), so nothing is traded until the width model handles releases.\n", paste(unique(release), collapse = ", ")))
 cat(sprintf("Trust in the model against Kalshi's price: %.0f%%. Strikes within %.1f of Kalshi's widths of its center are not traded.\n", 100 * trust, o$near))
-cat(sprintf("Sized for a $%.0f account: a quarter of the Kelly stake, at most $%.2f on one event.\n\n", o$bankroll, o$bankroll * o$event_cap))
+cat(sprintf("Sized for a $%.0f account: %s, at most $%.2f on one event.\n\n", o$bankroll,
+            if (is.null(o$fixed)) "a quarter of the Kelly stake" else sprintf("%d contract%s per trade", o$fixed, if (o$fixed == 1) "" else "s"), o$bankroll * o$event_cap))
 show <- d[order(abs(d$strike - center))[seq_len(min(10, nrow(d)))], ]; show <- rbind(show, d[d$buy & !d$strike %in% show$strike, ]); show <- show[order(show$strike), ]
 print(data.frame(above = usd(show$strike + .01), model = sprintf("%.0f%%", 100 * show$model_yes), trusted = sprintf("%.0f%%", 100 * show$p), kalshi_bid = cents(show$bid),
                  kalshi_ask = cents(show$ask), best_side = show$side, edge = cents(show$edge),
