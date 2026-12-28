@@ -12,8 +12,10 @@ longshot_settings <- list(
   draws = 2000
 )
 
-# The fee Kalshi charges on one order of n contracts at `price`, per contract: 7% of p(1 - p), rounded up to the cent.
-fee <- function(price, n = 1) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
+# The fee Kalshi charges on one order of n contracts at `price`, per contract: 7% of n p(1 - p), rounded up to $0.0001
+# (Kalshi's rule for direct members, docs.kalshi.com Fee Rounding; a demo fill matched it). First registered as rounded
+# up to the cent, which is not Kalshi's rule; corrected on December 27, 2026, before the test ran.
+fee <- function(price, n = 1) ceiling(round(700 * n * price * (1 - price), 6)) / 10000 / n
 
 # BTC's price and a trailing width (standard deviation over `left` minutes, from the previous day's one-minute moves)
 # at each checkpoint, from Coinbase and Bitstamp candles. Only used to choose which strikes to download.

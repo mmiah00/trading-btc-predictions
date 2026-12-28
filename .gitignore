@@ -1,4 +1,5 @@
 recorder/build/
+engine/build/
 data/
 *.pem
 *.key

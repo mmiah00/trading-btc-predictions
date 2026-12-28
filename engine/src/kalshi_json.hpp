@@ -1,0 +1,65 @@
+#pragma once
+// Request bodies and replies for Kalshi's V2 order API (docs.kalshi.com, checked December 27, 2026).
+// Prices are YES-price dollar strings ("0.1800"); counts are strings with two decimals ("1.00").
+#include "orders.hpp"
+#include <optional>
+#include <string>
+#include <vector>
+
+std::string json_quote(const std::string& s);
+
+// POST /trade-api/v2/portfolio/events/orders. Taking: immediate_or_cancel. Resting: good_till_canceled, post_only,
+// with an expiry. Every order is canceled by Kalshi if trading pauses, and never trades against our own orders.
+std::string create_order_body(const Intent& i, const std::string& order_group_id = "");
+
+// What an HTTP reply to a create means. http_status 0 means no reply (timeout or dropped connection).
+struct Reply {
+    enum Kind { Accepted, Rejected, Unknown, RateLimited, Paused } kind;
+    std::string code;     // Kalshi's error code, if any
+    std::string detail;   // and its details, e.g. "post only cross"
+};
+Reply classify(int http_status, const std::string& body);
+
+struct Created { std::string order_id, client_order_id; int64_t fill_e2 = 0, remaining_e2 = 0; };
+std::optional<Created> parse_created(const std::string& body);
+
+struct OrderUpdate {
+    std::string order_id, client_order_id, ticker, status;
+    int64_t fill_e2 = 0, remaining_e2 = 0, kalshi_ms = 0;
+};
+// A user_orders WebSocket message: {"type": "user_order", "msg": {...}}.
+std::optional<OrderUpdate> parse_user_order(const std::string& msg);
+// GET /portfolio/orders. Sets *cursor to the next page's cursor (empty at the end).
+std::vector<OrderUpdate> parse_orders_list(const std::string& body, std::string* cursor);
+
+struct FillUpdate {
+    std::string trade_id, order_id, client_order_id, ticker, book_side;
+    int64_t count_e2 = 0, yes_price_e4 = 0, fee_e4 = 0, ts_ms = 0;
+};
+// A fill WebSocket message: {"type": "fill", "msg": {...}}.
+std::optional<FillUpdate> parse_fill(const std::string& msg);
+
+// GET /markets: each strike's best YES bid and ask with their sizes (size 0 means nothing there). Sets *cursor.
+struct Quote {
+    std::string ticker, event, status;
+    double strike = 0;
+    int64_t close_ms = 0, yes_bid_e4 = 0, yes_ask_e4 = 0, bid_e2 = 0, ask_e2 = 0, exchange_index = -1;
+};
+std::vector<Quote> parse_markets(const std::string& body, std::string* cursor);
+
+// GET /portfolio/balance: cash in cents, in total and on one exchange shard (an API order spends only the cash on its
+// market's shard; KXBTCD is on shard 2). nullopt if unreadable or the shard is not listed.
+std::optional<int64_t> parse_balance(const std::string& body);
+std::optional<int64_t> parse_shard_balance(const std::string& body, int64_t exchange_index);
+
+// POST /portfolio/intra_exchange_instance_transfer: move cash between shards of the primary account. Kalshi counts
+// this amount in hundredths of a cent. transfer_id must be a UUID; resending the same one cannot move money twice.
+std::string transfer_body(int64_t from_shard, int64_t to_shard, int64_t cents, const std::string& transfer_id);
+
+// GET /portfolio/orders/{order_id}: {"order": {...}}.
+std::optional<OrderUpdate> parse_order(const std::string& body);
+// GET /portfolio/fills. These carry no client_order_id; match them to our orders by order_id. Sets *cursor.
+std::vector<FillUpdate> parse_fills_list(const std::string& body, std::string* cursor);
+
+// "2026-12-27T21:30:10.123Z" as milliseconds since 1970 (0 if unreadable).
+int64_t rfc3339_ms(const std::string& s);

@@ -1,0 +1,242 @@
+#include "kalshi_json.hpp"
+#include "money.hpp"
+#include <cmath>
+#include <cstdio>
+#include <simdjson.h>
+
+namespace dom = simdjson::dom;
+
+std::string json_quote(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += char(c); }
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+        else o += char(c);
+    }
+    return o + '"';
+}
+
+std::string create_order_body(const Intent& i, const std::string& order_group_id) {
+    std::string b = "{\"ticker\":" + json_quote(i.ticker) + ",\"side\":\"" + api_side(i.side) + "\",\"count\":\"" +
+                    money::count_str(i.count_e2) + "\",\"price\":\"" + money::price_str(yes_price_e4(i)) + "\"";
+    if (i.rest) {
+        b += ",\"time_in_force\":\"good_till_canceled\",\"post_only\":true";
+        if (i.expire_s) b += ",\"expiration_time\":" + std::to_string(i.expire_s);
+    } else {
+        b += ",\"time_in_force\":\"immediate_or_cancel\"";
+    }
+    b += ",\"self_trade_prevention_type\":\"taker_at_cross\",\"client_order_id\":" + json_quote(i.client_id) + ",\"cancel_order_on_pause\":true";
+    if (!order_group_id.empty()) b += ",\"order_group_id\":" + json_quote(order_group_id);
+    return b + "}";
+}
+
+static dom::parser& parser() {
+    thread_local dom::parser p;
+    return p;
+}
+static bool parse(const std::string& body, dom::element& doc) { return !parser().parse(body).get(doc); }
+static std::string text(dom::element e, const char* key) {
+    std::string_view v;
+    return e[key].get_string().get(v) ? std::string() : std::string(v);
+}
+static int64_t whole(dom::element e, const char* key) {
+    int64_t v = 0;
+    if (!e[key].get_int64().get(v)) return v;
+    double d = 0;
+    return e[key].get_double().get(d) ? 0 : int64_t(std::llround(d));
+}
+// A fixed-point string, or a plain number, in units of 10^-decimals.
+static int64_t fixed(dom::element e, const char* key, int decimals) {
+    std::string_view v;
+    if (!e[key].get_string().get(v)) return money::parse(v, decimals).value_or(0);
+    double d = 0;
+    if (!e[key].get_double().get(d)) return int64_t(std::llround(d * std::pow(10.0, decimals)));
+    return 0;
+}
+
+static std::string error_code(const std::string& body) {
+    dom::element doc;
+    if (body.empty() || !parse(body, doc)) return "";
+    dom::element err;
+    if (!doc["error"].get(err)) return text(err, "code");
+    return text(doc, "code");
+}
+
+static Reply classify_kind(int st, const std::string& body);
+
+static std::string error_detail(const std::string& body) {
+    dom::element doc, err;
+    if (body.empty() || !parse(body, doc) || doc["error"].get(err)) return "";
+    return text(err, "details");
+}
+
+Reply classify(int st, const std::string& body) {
+    Reply r = classify_kind(st, body);
+    if (r.kind != Reply::Accepted) r.detail = error_detail(body);
+    return r;
+}
+
+static Reply classify_kind(int st, const std::string& body) {
+    if (st == 200 || st == 201) return {Reply::Accepted, "", ""};
+    std::string code = error_code(body);
+    if (st == 0 || st == 408 || st >= 500) return {Reply::Unknown, code, ""};   // it may have been placed
+    if (st == 429) return {Reply::RateLimited, code, ""};
+    if (code == "trading_is_paused" || code == "exchange_is_paused") return {Reply::Paused, code, ""};
+    if (code == "order_in_progress" || code == "order_already_exists") return {Reply::Unknown, code, ""};   // it exists: look it up
+    return {Reply::Rejected, code, ""};
+}
+
+std::optional<Created> parse_created(const std::string& body) {
+    dom::element doc;
+    if (!parse(body, doc)) return std::nullopt;
+    Created c{text(doc, "order_id"), text(doc, "client_order_id"), fixed(doc, "fill_count", 2), fixed(doc, "remaining_count", 2)};
+    if (c.order_id.empty()) return std::nullopt;
+    return c;
+}
+
+static OrderUpdate order_fields(dom::element m) {
+    OrderUpdate u{text(m, "order_id"), text(m, "client_order_id"), text(m, "ticker"), text(m, "status"),
+                  fixed(m, "fill_count_fp", 2), fixed(m, "remaining_count_fp", 2), whole(m, "last_updated_ts_ms")};
+    if (!u.kalshi_ms) u.kalshi_ms = rfc3339_ms(text(m, "last_update_time"));
+    return u;
+}
+
+std::optional<OrderUpdate> parse_user_order(const std::string& msg) {
+    dom::element doc, m;
+    if (!parse(msg, doc) || text(doc, "type") != "user_order" || doc["msg"].get(m)) return std::nullopt;
+    OrderUpdate u = order_fields(m);
+    if (u.order_id.empty()) return std::nullopt;
+    return u;
+}
+
+std::vector<OrderUpdate> parse_orders_list(const std::string& body, std::string* cursor) {
+    std::vector<OrderUpdate> out;
+    dom::element doc;
+    dom::array orders;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc) || doc["orders"].get(orders)) return out;
+    for (dom::element o : orders) out.push_back(order_fields(o));
+    if (cursor) *cursor = text(doc, "cursor");
+    return out;
+}
+
+std::optional<FillUpdate> parse_fill(const std::string& msg) {
+    dom::element doc, m;
+    if (!parse(msg, doc) || text(doc, "type") != "fill" || doc["msg"].get(m)) return std::nullopt;
+    FillUpdate f{text(m, "trade_id"), text(m, "order_id"), text(m, "client_order_id"), text(m, "market_ticker"), text(m, "book_side"),
+                 fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms")};
+    if (f.trade_id.empty() || f.order_id.empty()) return std::nullopt;
+    return f;
+}
+
+std::vector<Quote> parse_markets(const std::string& body, std::string* cursor) {
+    std::vector<Quote> out;
+    dom::element doc;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc)) return out;
+    if (cursor) *cursor = text(doc, "cursor");
+    dom::array a;
+    if (doc["markets"].get_array().get(a)) return out;
+    for (dom::element m : a) {
+        Quote q;
+        q.ticker = text(m, "ticker");
+        q.event = text(m, "event_ticker");
+        q.status = text(m, "status");
+        double k = 0;
+        if (!m["floor_strike"].get_double().get(k)) q.strike = k;
+        q.close_ms = rfc3339_ms(text(m, "close_time"));
+        q.yes_bid_e4 = fixed(m, "yes_bid_dollars", 4);
+        q.yes_ask_e4 = fixed(m, "yes_ask_dollars", 4);
+        q.bid_e2 = fixed(m, "yes_bid_size_fp", 2);
+        q.ask_e2 = fixed(m, "yes_ask_size_fp", 2);
+        int64_t x = 0;
+        if (!m["exchange_index"].get_int64().get(x)) q.exchange_index = x;
+        out.push_back(std::move(q));
+    }
+    return out;
+}
+
+std::optional<int64_t> parse_balance(const std::string& body) {
+    dom::element doc;
+    int64_t v = 0;
+    if (!parse(body, doc) || doc["balance"].get_int64().get(v)) return std::nullopt;
+    return v;
+}
+
+std::optional<int64_t> parse_shard_balance(const std::string& body, int64_t exchange_index) {
+    dom::element doc;
+    dom::array a;
+    if (!parse(body, doc) || doc["balance_breakdown"].get_array().get(a)) return std::nullopt;
+    for (dom::element b : a) {
+        int64_t x = -1;
+        std::string_view v;
+        if (b["exchange_index"].get_int64().get(x) || x != exchange_index || b["balance"].get_string().get(v)) continue;
+        auto d = money::parse(v, 6);   // e.g. "24.9793": fees are charged in fractions of a cent
+        if (!d || *d < 0) return std::nullopt;
+        return *d / 10000;             // whole cents, rounded down: never more cash than there is
+    }
+    return std::nullopt;
+}
+
+std::string transfer_body(int64_t from_shard, int64_t to_shard, int64_t cents, const std::string& transfer_id) {
+    return "{\"source\":\"event_contract\",\"destination\":\"event_contract\",\"amount\":" + std::to_string(cents * 100) +
+           ",\"source_exchange_shard\":" + std::to_string(from_shard) + ",\"destination_exchange_shard\":" + std::to_string(to_shard) +
+           ",\"source_subaccount\":0,\"destination_subaccount\":0,\"client_transfer_id\":" + json_quote(transfer_id) + "}";
+}
+
+std::optional<OrderUpdate> parse_order(const std::string& body) {
+    dom::element doc, m;
+    if (!parse(body, doc) || doc["order"].get(m)) return std::nullopt;
+    OrderUpdate u = order_fields(m);
+    if (u.order_id.empty()) return std::nullopt;
+    return u;
+}
+
+std::vector<FillUpdate> parse_fills_list(const std::string& body, std::string* cursor) {
+    std::vector<FillUpdate> out;
+    dom::element doc;
+    dom::array fills;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc) || doc["fills"].get(fills)) return out;
+    for (dom::element m : fills) {
+        FillUpdate f{text(m, "trade_id"), text(m, "order_id"), text(m, "client_order_id"), text(m, "ticker"), text(m, "book_side"),
+                     fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms")};
+        if (f.trade_id.empty()) f.trade_id = text(m, "fill_id");
+        if (f.ticker.empty()) f.ticker = text(m, "market_ticker");
+        if (!f.ts_ms) f.ts_ms = rfc3339_ms(text(m, "created_time"));
+        if (!f.trade_id.empty() && !f.order_id.empty()) out.push_back(std::move(f));
+    }
+    if (cursor) *cursor = text(doc, "cursor");
+    return out;
+}
+
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = unsigned(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + int64_t(doe) - 719468;
+}
+
+int64_t rfc3339_ms(const std::string& s) {
+    int y, mo, d, h, mi, sec;
+    if (s.size() < 20 || std::sscanf(s.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &sec) != 6) return 0;
+    size_t i = 19;
+    int64_t ms = 0;
+    if (i < s.size() && s[i] == '.') {
+        int digits = 0;
+        for (++i; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) if (digits++ < 3) ms = ms * 10 + (s[i] - '0');
+        for (; digits < 3; ++digits) ms *= 10;
+    }
+    int64_t offset = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+        int oh = 0, om = 0;
+        if (std::sscanf(s.c_str() + i + 1, "%2d:%2d", &oh, &om) != 2) return 0;
+        offset = (s[i] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
+    } else if (i >= s.size() || s[i] != 'Z') {
+        return 0;
+    }
+    int64_t t = days_from_civil(y, unsigned(mo), unsigned(d)) * 86400 + h * 3600 + mi * 60 + sec - offset;
+    return t * 1000 + ms;
+}

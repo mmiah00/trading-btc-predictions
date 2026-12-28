@@ -1,0 +1,334 @@
+// Tests for the engine's core, which needs no network: build/engine_tests <path to research/calendar/releases.csv>
+#include "kalshi_json.hpp"
+#include "ledger.hpp"
+#include "money.hpp"
+#include "orders.hpp"
+#include "risk.hpp"
+#include "schedule.hpp"
+#include "signer.hpp"
+#include "tokens.hpp"
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <sys/stat.h>
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <vector>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <unistd.h>
+
+static int failures = 0, checks = 0;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+#define EQ(a, b) do { ++checks; auto va = (a); auto vb = (b); if (!(va == vb)) { ++failures; \
+    std::printf("  FAILED %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); } } while (0)
+static void test(const char* name, const std::function<void()>& f) {
+    int before = failures;
+    f();
+    std::printf("%s %s\n", failures == before ? "ok  " : "FAIL", name);
+}
+
+static Intent no_order(const std::string& cid, const std::string& event, int64_t price = 8200) {
+    Intent i;
+    i.client_id = cid; i.event = event; i.ticker = event + "-T49999.99"; i.side = Buy::No; i.price_e4 = price; i.count_e2 = 100;
+    return i;
+}
+
+
+// Checks a signature from Signer against the public half of `k`.
+static bool verifies(EVP_PKEY* k, const std::string& b64, const std::string& msg) {
+    std::vector<unsigned char> sig(b64.size());
+    int n = EVP_DecodeBlock(sig.data(), reinterpret_cast<const unsigned char*>(b64.data()), int(b64.size()));
+    if (n < 0) return false;
+    n -= int(std::count(b64.begin(), b64.end(), '='));
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    EVP_PKEY_CTX* pc = nullptr;
+    bool rsa = EVP_PKEY_base_id(k) == EVP_PKEY_RSA;
+    if (EVP_DigestVerifyInit(ctx.get(), &pc, rsa ? EVP_sha256() : nullptr, nullptr, k) != 1) return false;
+    if (rsa && (EVP_PKEY_CTX_set_rsa_padding(pc, RSA_PKCS1_PSS_PADDING) != 1 || EVP_PKEY_CTX_set_rsa_pss_saltlen(pc, 32) != 1)) return false;
+    return EVP_DigestVerify(ctx.get(), sig.data(), size_t(n), reinterpret_cast<const unsigned char*>(msg.data()), msg.size()) == 1;
+}
+
+static void signer_case(EVP_PKEY* k) {
+    char dir[] = "/tmp/engine_key_XXXXXX";
+    CHECK(mkdtemp(dir));
+    std::string id = std::string(dir) + "/key_id", pem = std::string(dir) + "/private_key.pem";
+    { std::ofstream(id) << "test-key\n"; }
+    FILE* f = std::fopen(pem.c_str(), "w");
+    PEM_write_PrivateKey(f, k, nullptr, nullptr, 0, nullptr, nullptr);
+    std::fclose(f);
+    chmod(pem.c_str(), 0644);
+    bool refused = false;
+    try { Signer s(id, pem); } catch (const std::exception&) { refused = true; }
+    CHECK(refused);
+    chmod(pem.c_str(), 0600);
+    Signer s(id, pem);
+    auto h = s.headers("POST", "/trade-api/v2/portfolio/events/orders", 1798405200123);
+    EQ(h.size(), size_t(3));
+    EQ(h[0].first, std::string("KALSHI-ACCESS-KEY")); EQ(h[0].second, std::string("test-key"));
+    EQ(h[2].first, std::string("KALSHI-ACCESS-TIMESTAMP")); EQ(h[2].second, std::string("1798405200123"));
+    CHECK(verifies(k, h[1].second, "1798405200123POST/trade-api/v2/portfolio/events/orders"));
+    CHECK(!verifies(k, h[1].second, "1798405200124POST/trade-api/v2/portfolio/events/orders"));
+    CHECK(!verifies(k, h[1].second, "1798405200123DELETE/trade-api/v2/portfolio/events/orders"));
+    unlink(id.c_str()); unlink(pem.c_str()); rmdir(dir);
+}
+
+int main(int argc, char** argv) {
+    std::string calendar = argc > 1 ? argv[1] : "../research/calendar/releases.csv";
+
+    test("money: fixed-point strings, both ways", [] {
+        EQ(money::price_e4("0.56").value(), 5600); EQ(money::price_e4("0.5600").value(), 5600); EQ(money::price_e4("0.560000").value(), 5600);
+        EQ(money::count_e2("1.00").value(), 100); EQ(money::count_e2("-3.00").value(), -300); EQ(money::count_e2("12").value(), 1200);
+        CHECK(!money::price_e4("0.56001")); CHECK(!money::price_e4("")); CHECK(!money::price_e4(".")); CHECK(!money::price_e4("1e-3"));
+        EQ(money::price_str(5600), std::string("0.5600")); EQ(money::price_str(5), std::string("0.0005")); EQ(money::count_str(-300), std::string("-3.00"));
+    });
+
+    test("money: the fee is rounded up to the cent on each order", [] {
+        EQ(money::taker_fee_cents(5000, 100), 2);       // 1.75 cents for one contract at 50 cents
+        EQ(money::taker_fee_cents(5000, 10000), 175);   // 100 contracts: 1.75 each
+        EQ(money::taker_fee_cents(500, 100), 1);        // about 0.33 cents at 5 cents
+        EQ(money::taker_fee_cents(8200, 100), 2);       // 1.03 cents
+        EQ(money::taker_fee_cents(9000, 100), 1);       // 0.63 cents
+        EQ(money::taker_fee_cents(1800, 100), money::taker_fee_cents(8200, 100));
+        EQ(money::taker_fee_e4(100, 100), 7);           // $0.0007, as the demo charged for one contract at 1 cent
+        EQ(money::taker_fee_e4(5000, 100), 175);        // $0.0175
+        EQ(money::taker_fee_e4(8200, 100), 104);        // $0.010332 rounds up to $0.0104
+        EQ(money::taker_fee_e4(5000, 10000), 17500);
+    });
+
+    test("schedule: New York time through clock changes", [] {
+        EQ(ny_to_utc("2025-01-15", "08:30"), int64_t(1736947800));   // EST: 13:30 UTC
+        EQ(ny_to_utc("2025-07-15", "08:30"), int64_t(1752582600));   // EDT: 12:30 UTC
+        NyTime t = ny_time(1798405200);                               // Sunday Dec 27, 2026, 21:00 UTC
+        EQ(t.wday, 0); EQ(t.seconds, 16 * 3600); EQ(t.day, 27u);
+    });
+
+    test("schedule: the Thursday pause, the final minute, release hours", [] {
+        Schedule s({1799280000 + 13 * 3600 + 1800});                  // a release at 08:30 ET on Thursday Jan 7, 2027
+        const int64_t thu = 1799280000;                               // Jan 7, 2027 00:00 UTC (EST: 19:00 the day before)
+        CHECK(s.thursday_pause(thu + 8 * 3600 + 1800));               // 03:30 ET
+        CHECK(s.thursday_pause(thu + 7 * 3600 + 59 * 60 + 30));       // 02:59:30 ET, within the margin
+        CHECK(!s.thursday_pause(thu + 7 * 3600 + 58 * 60));           // 02:58 ET
+        CHECK(s.thursday_pause(thu + 10 * 3600 + 30));                // 05:00:30 ET
+        CHECK(!s.thursday_pause(thu + 10 * 3600 + 90));               // 05:01:30 ET
+        int64_t rel = thu + 13 * 3600 + 1800;
+        CHECK(s.release_hour(rel + 1800)); CHECK(s.release_hour(rel + 3600)); CHECK(!s.release_hour(rel)); CHECK(!s.release_hour(rel + 3601));
+        int64_t close = 1798405200, open = close - 3600;              // a Sunday hour, no release
+        Schedule quiet({close + 86400 * 400});
+        Window w = quiet.at(close - 1800, open, close); CHECK(w.open_orders && w.keep_resting);
+        w = quiet.at(close - 70, open, close); CHECK(!w.open_orders && !w.keep_resting);
+        w = quiet.at(close - 4000, close - 86400, close); CHECK(!w.open_orders);
+        w = quiet.at(close - 1800, close - 900, close); CHECK(!w.open_orders);
+        w = s.at(rel + 1800 - 1200, rel - 3600, rel + 1800); CHECK(!w.open_orders && !w.keep_resting);
+        w = s.at(thu + 9 * 3600 - 1200, thu + 9 * 3600 - 3600, thu + 9 * 3600); CHECK(!w.open_orders && w.keep_resting);   // paused
+        Schedule old({close - 86400});
+        CHECK(!old.at(close - 1800, open, close).open_orders);       // calendar ran out
+    });
+
+    test("schedule: settlement time from a ticker", [] {
+        EQ(event_close_s("KXBTCD-26DEC2718"), int64_t(1798412400));                 // 23:00 UTC
+        EQ(event_close_s("KXBTCD-26DEC2718-T49999.99"), int64_t(1798412400));
+        EQ(event_close_s("KXBTCD-27JUL0400"), ny_to_utc("2027-07-04", "00:00"));
+        CHECK(!event_close_s("KXBTCD-26DEX2718")); CHECK(!event_close_s("KXBTCD")); CHECK(!event_close_s("KXBTCD-26DEC27181"));
+        CHECK(!event_close_s("KXBTCD-26DEC2725"));
+    });
+
+    test("schedule: the release calendar loads, without cancelled releases", [&] {
+        auto r = load_releases(calendar);
+        EQ(r.size(), size_t(238));
+        bool cpi = false;
+        for (auto t : r) cpi |= t == 1736947800;
+        CHECK(cpi);
+    });
+
+    test("orders: taking orders that fill, don't fill, or time out", [] {
+        Orders o;
+        CHECK(o.add(no_order("a", "E1"), 1)); CHECK(o.sent("a", 2)); CHECK(o.created("a", "oa", 100, 0, 3));
+        EQ(o.find("a")->state, State::Filled); EQ(o.event_risk_cents("E1"), int64_t(84));   // 82 cents plus a 2-cent fee
+        CHECK(o.add(no_order("b", "E2"), 1)); CHECK(o.sent("b", 2)); CHECK(o.created("b", "ob", 0, 0, 3));
+        EQ(o.find("b")->state, State::Canceled); EQ(o.event_risk_cents("E2"), int64_t(0));
+        CHECK(o.add(no_order("c", "E3"), 1)); CHECK(o.sent("c", 2)); CHECK(o.unknown("c", 3));
+        EQ(o.event_risk_cents("E3"), int64_t(84));                                          // unknown counts as filled
+        CHECK(o.missing("c", 4)); EQ(o.find("c")->state, State::Rejected); EQ(o.event_risk_cents("E3"), int64_t(0));
+        CHECK(o.add(no_order("d", "E4"), 1)); CHECK(o.sent("d", 2)); CHECK(o.unknown("d", 3));
+        CHECK(o.status("od", "d", "executed", 100, 0, 10, 4)); EQ(o.find("d")->state, State::Filled);
+        EQ(o.by_order_id("od")->intent.client_id, std::string("d"));
+        EQ(o.total_risk_cents(), int64_t(168));
+    });
+
+    test("orders: a resting order, a fill racing its cancel, and stale updates", [] {
+        Orders o;
+        Intent i = no_order("r", "E1"); i.rest = true; i.count_e2 = 200;
+        CHECK(o.add(i, 1)); CHECK(o.sent("r", 2)); CHECK(o.created("r", "or", 0, 200, 3)); EQ(o.find("r")->state, State::Resting);
+        CHECK(o.status("or", "r", "resting", 0, 200, 100, 4));
+        CHECK(o.cancel_sent("r", 5)); EQ(o.find("r")->state, State::CancelPending);
+        CHECK(o.fill("t1", "or", "r", 100, 0, 6)); EQ(o.find("r")->state, State::CancelPending); EQ(o.find("r")->filled_e2, int64_t(100));
+        CHECK(o.fill("t1", "or", "r", 100, 0, 7)); EQ(o.find("r")->filled_e2, int64_t(100));   // duplicate ignored
+        CHECK(o.status("or", "r", "canceled", 100, 0, 300, 8)); EQ(o.find("r")->state, State::Canceled);
+        CHECK(o.status("or", "r", "resting", 0, 200, 200, 9)); EQ(o.find("r")->state, State::Canceled);   // older than the cancel: ignored
+        EQ(o.event_risk_cents("E1"), int64_t((100 * 8200 + 9999) / 10000 + money::taker_fee_cents(8200, 100)));
+        o.settled("E1"); CHECK(!o.find("r"));
+    });
+
+    test("orders: a fill that arrives before the acknowledgment", [] {
+        Orders o;
+        CHECK(o.add(no_order("f", "E1"), 1)); CHECK(o.sent("f", 2));
+        CHECK(o.fill("t9", "of", "f", 100, 200, 3)); EQ(o.find("f")->state, State::Filled);
+        CHECK(o.created("f", "of", 100, 0, 4)); EQ(o.find("f")->state, State::Filled); EQ(o.find("f")->fees_e4, int64_t(200));
+    });
+
+    test("orders: anomalies are reported", [] {
+        Orders o;
+        CHECK(o.add(no_order("x", "E1"), 1)); CHECK(!o.add(no_order("x", "E1"), 1)); CHECK(!o.sent("nope", 1));
+        CHECK(o.sent("x", 2)); CHECK(!o.sent("x", 3)); CHECK(!o.cancel_sent("x", 3));
+        CHECK(o.created("x", "ox", 100, 0, 4)); CHECK(!o.cancel_sent("x", 5)); CHECK(!o.created("x", "other", 0, 0, 5));
+        CHECK(!o.fill("t", "someone-else", "", 100, 0, 6));      // not our order
+        CHECK(!o.status("", "", "weird", 0, 0, 0, 6));
+        CHECK(o.add(no_order("y", "E1"), 1)); CHECK(o.sent("y", 2)); CHECK(o.unknown("y", 3)); CHECK(o.missing("y", 4));
+        CHECK(!o.status("oy", "y", "resting", 0, 100, 5, 5));    // we had given it up, but Kalshi has it: anomaly, Kalshi believed
+        EQ(o.find("y")->state, State::Resting);
+    });
+
+    test("risk: limits for a $25 account", [] {
+        Orders o; RiskGate g;
+        Intent a = no_order("a", "E1");
+        CHECK(g.check(a, o, 400, 2500).ok);
+        CHECK(!g.check(a, o, 300, 2500).ok);                     // more than a quarter of 3 displayed contracts
+        Intent two = a; two.count_e2 = 200; CHECK(!g.check(two, o, 1000, 2500).ok);
+        Intent odd = a; odd.price_e4 = 8250; CHECK(!g.check(odd, o, 1000, 2500).ok);
+        CHECK(!g.check(a, o, 400, 50).ok);                       // not enough cash
+        o.add(a, 1); o.sent("a", 2); o.created("a", "oa", 100, 0, 3);
+        CHECK(!g.check(no_order("b", "E1"), o, 400, 2500).ok);   // a second 84 cents on the same event is over $1
+        CHECK(g.check(no_order("b", "E2", 1500), o, 400, 2500).ok);
+        o.add(no_order("c", "E3"), 1);
+        CHECK(!g.check(no_order("d", "E4"), o, 400, 2500).ok);   // 84 + 84 + 84 is over $2 at risk
+        Intent rest = no_order("e", "E5", 500); rest.rest = true; CHECK(g.check(rest, o, 0, 2500).ok);   // resting: displayed size irrelevant
+        g.realized(-2400, 1798405200); CHECK(g.halted().empty());
+        g.realized(-100, 1798405200 + 60); CHECK(!g.halted().empty()); CHECK(!g.check(rest, o, 0, 2500).ok);
+        EQ(g.today_cents(1798405200 + 86400), int64_t(0));
+    });
+
+    test("tokens: cancels keep a reserve", [] {
+        TokenBucket b(100, 100, 20);
+        int creates = 0;
+        while (b.take(cost::create, false, 1)) ++creates;
+        EQ(creates, 8);
+        int cancels = 0;
+        while (b.take(cost::cancel, true, 1)) ++cancels;
+        EQ(cancels, 10);
+        CHECK(!b.take(cost::create, false, 1 + 100'000'000));    // 0.1 s refills 10, still under the reserve
+        CHECK(b.take(cost::create, false, 1 + 300'000'000));
+        b.drain(2'000'000'000); CHECK(!b.take(cost::cancel, true, 2'000'000'000));
+    });
+
+    test("kalshi: order bodies", [] {
+        Intent i = no_order("e-1", "KXBTCD-26DEC2717");
+        EQ(create_order_body(i), std::string("{\"ticker\":\"KXBTCD-26DEC2717-T49999.99\",\"side\":\"ask\",\"count\":\"1.00\",\"price\":\"0.1800\","
+                                             "\"time_in_force\":\"immediate_or_cancel\",\"self_trade_prevention_type\":\"taker_at_cross\","
+                                             "\"client_order_id\":\"e-1\",\"cancel_order_on_pause\":true}"));
+        Intent y = i; y.side = Buy::Yes; y.price_e4 = 1500; y.rest = true; y.expire_s = 1798405140;
+        EQ(create_order_body(y, "g1"), std::string("{\"ticker\":\"KXBTCD-26DEC2717-T49999.99\",\"side\":\"bid\",\"count\":\"1.00\",\"price\":\"0.1500\","
+                                                   "\"time_in_force\":\"good_till_canceled\",\"post_only\":true,\"expiration_time\":1798405140,"
+                                                   "\"self_trade_prevention_type\":\"taker_at_cross\",\"client_order_id\":\"e-1\","
+                                                   "\"cancel_order_on_pause\":true,\"order_group_id\":\"g1\"}"));
+    });
+
+    test("kalshi: what a reply means", [] {
+        EQ(classify(201, "{}").kind, Reply::Accepted);
+        EQ(classify(0, "").kind, Reply::Unknown);
+        EQ(classify(503, "{\"error\":{\"code\":\"service_unavailable\"}}").kind, Reply::Unknown);
+        EQ(classify(429, "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"too many requests\"}}").kind, Reply::RateLimited);
+        EQ(classify(409, "{\"error\":{\"code\":\"trading_is_paused\"}}").kind, Reply::Paused);
+        EQ(classify(409, "{\"error\":{\"code\":\"order_already_exists\"}}").kind, Reply::Unknown);
+        Reply r = classify(400, "{\"error\":{\"code\":\"insufficient_balance\",\"message\":\"x\",\"details\":\"\"}}");
+        EQ(r.kind, Reply::Rejected); EQ(r.code, std::string("insufficient_balance"));
+        Reply pc = classify(400, "{\"error\":{\"code\":\"invalid_order\",\"message\":\"invalid order\",\"details\":\"post only cross\"}}");
+        EQ(pc.kind, Reply::Rejected); EQ(pc.detail, std::string("post only cross"));
+        EQ(classify(400, "{\"code\":\"invalid_parameters\",\"message\":\"bad json\"}").code, std::string("invalid_parameters"));
+    });
+
+    test("kalshi: reading replies and messages", [] {
+        auto c = parse_created("{\"order_id\":\"o1\",\"client_order_id\":\"e-1\",\"fill_count\":\"1.00\",\"remaining_count\":\"0.00\","
+                               "\"average_fill_price\":\"0.8200\",\"average_fee_paid\":\"0.0200\",\"ts_ms\":1798405200123}");
+        CHECK(c && c->order_id == "o1" && c->fill_e2 == 100 && c->remaining_e2 == 0);
+        auto u = parse_user_order("{\"type\":\"user_order\",\"sid\":3,\"msg\":{\"order_id\":\"o1\",\"client_order_id\":\"e-1\",\"ticker\":\"T\","
+                                  "\"status\":\"resting\",\"fill_count_fp\":\"0.00\",\"remaining_count_fp\":\"2.00\",\"last_updated_ts_ms\":1798405200999}}");
+        CHECK(u && u->status == "resting" && u->remaining_e2 == 200 && u->kalshi_ms == 1798405200999);
+        CHECK(!parse_user_order("{\"type\":\"fill\",\"msg\":{}}"));
+        auto f = parse_fill("{\"type\":\"fill\",\"sid\":2,\"msg\":{\"trade_id\":\"t1\",\"order_id\":\"o1\",\"client_order_id\":\"e-1\","
+                            "\"market_ticker\":\"T\",\"book_side\":\"ask\",\"yes_price_dollars\":\"0.1800\",\"count_fp\":\"1.00\",\"fee_cost\":\"0.0200\",\"ts_ms\":5}}");
+        CHECK(f && f->trade_id == "t1" && f->count_e2 == 100 && f->yes_price_e4 == 1800 && f->fee_e4 == 200 && f->book_side == "ask");
+        std::string cursor;
+        auto l = parse_orders_list("{\"orders\":[{\"order_id\":\"o1\",\"client_order_id\":\"e-1\",\"ticker\":\"T\",\"status\":\"canceled\","
+                                   "\"fill_count_fp\":\"0.00\",\"remaining_count_fp\":\"0.00\",\"last_update_time\":\"2026-12-27T21:00:00.250Z\"}],"
+                                   "\"cursor\":\"next\"}", &cursor);
+        CHECK(l.size() == 1 && l[0].status == "canceled" && l[0].kalshi_ms == 1798405200250); EQ(cursor, std::string("next"));
+        EQ(rfc3339_ms("2026-12-27T16:00:00-05:00"), int64_t(1798405200000)); EQ(rfc3339_ms("2026-12-27T21:00:00Z"), int64_t(1798405200000));
+        EQ(rfc3339_ms("garbage"), int64_t(0));
+    });
+
+    test("ledger: a restart rebuilds the same orders, even after a line cut short", [] {
+        char path[] = "/tmp/engine_journal_XXXXXX";
+        int fd = mkstemp(path); close(fd);
+        {
+            Ledger l(path);
+            Intent r = no_order("r", "E1"); r.rest = true;
+            l.add(r, 1); l.sent("r", 2); l.created("r", "or", 0, 100, 3); l.cancel_sent("r", 4);
+            l.add(no_order("a", "E2"), 5); l.sent("a", 6); l.unknown("a", 7);
+            l.fill("t1", "or", "r", 100, 0, 8);
+        }
+        { std::ofstream out(path, std::ios::app); out << "{\"ns\":9,\"k\":\"sent\",\"ci"; }   // a crash mid-write
+        {
+            Ledger l(path);
+            EQ(l.replayed(), size_t(8)); EQ(l.skipped(), size_t(1));
+            EQ(l.orders().find("r")->state, State::Filled); EQ(l.orders().find("a")->state, State::Unknown);
+            CHECK(l.missing("a", 10));
+        }
+        {
+            Ledger l(path);
+            EQ(l.skipped(), size_t(1)); EQ(l.orders().find("a")->state, State::Rejected);
+        }
+        unlink(path);
+    });
+
+
+    test("signer: signs time + method + path, with an Ed25519 or an RSA key", [] {
+        EVP_PKEY* ed = EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
+        EVP_PKEY* rsa = EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA", size_t(2048));
+        CHECK(ed && rsa);
+        signer_case(ed);
+        signer_case(rsa);
+        EVP_PKEY_free(ed); EVP_PKEY_free(rsa);
+    });
+
+    test("kalshi: market lists and the balance", [] {
+        std::string cursor = "old";
+        auto qs = parse_markets("{\"cursor\":\"\",\"markets\":[{\"ticker\":\"KXBTCD-26DEC2718-T50299.99\",\"event_ticker\":\"KXBTCD-26DEC2718\","
+                                "\"status\":\"active\",\"floor_strike\":50299.99,\"close_time\":\"2026-12-27T23:00:00Z\",\"yes_bid_dollars\":\"0.0000\","
+                                "\"yes_ask_dollars\":\"0.1500\",\"yes_bid_size_fp\":\"0.00\",\"yes_ask_size_fp\":\"1.00\",\"exchange_index\":2},"
+                                "{\"ticker\":\"X\",\"floor_strike\":50000}]}", &cursor);
+        EQ(qs.size(), size_t(2)); EQ(cursor, std::string(""));
+        CHECK(qs[0].event == "KXBTCD-26DEC2718" && qs[0].strike == 50299.99 && qs[0].close_ms == 1798412400000);
+        CHECK(qs[0].yes_ask_e4 == 1500 && qs[0].ask_e2 == 100 && qs[0].bid_e2 == 0 && qs[0].exchange_index == 2);
+        CHECK(qs[1].strike == 50000 && qs[1].exchange_index == -1);
+        EQ(parse_balance("{\"balance\":2500,\"portfolio_value\":0,\"updated_ts\":1}").value_or(-1), int64_t(2500));
+        CHECK(!parse_balance("{\"error\":{}}"));
+        std::string b = "{\"balance\":10000,\"balance_breakdown\":[{\"balance\":\"75.0000\",\"exchange_index\":0},{\"balance\":\"25.0000\",\"exchange_index\":2}]}";
+        EQ(parse_shard_balance(b, 2).value_or(-1), int64_t(2500));
+        EQ(parse_shard_balance("{\"balance_breakdown\":[{\"balance\":\"24.9793\",\"exchange_index\":2}]}", 2).value_or(-1), int64_t(2497)); EQ(parse_shard_balance(b, 0).value_or(-1), int64_t(7500)); CHECK(!parse_shard_balance(b, 1));
+        EQ(transfer_body(0, 2, 2500, "u-1"), std::string("{\"source\":\"event_contract\",\"destination\":\"event_contract\",\"amount\":250000,"
+                                                        "\"source_exchange_shard\":0,\"destination_exchange_shard\":2,\"source_subaccount\":0,"
+                                                        "\"destination_subaccount\":0,\"client_transfer_id\":\"u-1\"}"));
+        auto o = parse_order("{\"order\":{\"order_id\":\"o1\",\"client_order_id\":\"c1\",\"status\":\"canceled\",\"fill_count_fp\":\"0.00\","
+                             "\"remaining_count_fp\":\"0.00\",\"last_update_time\":\"2026-12-27T21:00:00Z\"}}");
+        CHECK(o && o->status == "canceled" && o->kalshi_ms == 1798405200000);
+        std::string cur;
+        auto fs = parse_fills_list("{\"cursor\":\"c\",\"fills\":[{\"fill_id\":\"f1\",\"order_id\":\"o1\",\"ticker\":\"T\",\"count_fp\":\"1.00\","
+                                   "\"yes_price_dollars\":\"0.1500\",\"fee_cost\":\"0.0100\",\"created_time\":\"2026-12-27T21:00:00Z\"}]}", &cur);
+        CHECK(fs.size() == 1 && fs[0].trade_id == "f1" && fs[0].ticker == "T" && fs[0].fee_e4 == 100 && fs[0].ts_ms == 1798405200000); EQ(cur, std::string("c"));
+    });
+
+    std::printf("\n%d of %d checks failed\n", failures, checks);
+    return failures ? 1 : 0;
+}

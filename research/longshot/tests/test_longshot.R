@@ -2,8 +2,9 @@
 suppressMessages(library(testthat)); source("research/longshot/functions.R")
 close <- 1790002800
 
-test_that("the fee is charged for a one-contract order", {
-  expect_equal(fee(.80), .02); expect_equal(fee(.90), .01); expect_equal(fee(.97), .01); expect_equal(fee(.50), .02)
+test_that("the fee is Kalshi's: 7% of p(1 - p), rounded up to $0.0001 on each order", {
+  expect_equal(fee(.80), .0112); expect_equal(fee(.90), .0063); expect_equal(fee(.97), .0021); expect_equal(fee(.50), .0175)
+  expect_equal(fee(.99), .0007)   # the demo charged $0.0007 for one contract at 1 cent, the same fee as at 99 cents
   expect_equal(fee(.80, 100), .0112)
 })
 
@@ -22,8 +23,8 @@ test_that("only strikes with a YES mid from 2 to 35 cents and both sides quoted 
               bid = c(.18, .18, NA, .34, .005, .40), ask = c(.20, .20, .05, .36, .02, .42), bid_next = c(.19, NA, NA, .35, NA, NA), ask_next = .5)
   t <- longshot_trades(q)
   expect_equal(t$ticker, c("T1", "T2", "T4"))                                     # T3 no bid, T5 mid 1.25c, T6 mid 41c
-  expect_equal(t$cost[1], .82 + .02); expect_equal(t$profit[1], 1 - .84); expect_equal(t$profit[2], -.84)
-  expect_equal(t$profit_next[1], 1 - (.81 + .02)); expect_true(is.na(t$profit_next[2]))
+  expect_equal(t$cost[1], .82 + .0104); expect_equal(t$profit[1], 1 - .8304); expect_equal(t$profit[2], -.8304)   # fee $0.010332, rounded up
+  expect_equal(t$profit_next[1], 1 - (.81 + .0108)); expect_true(is.na(t$profit_next[2]))
   expect_equal(as.character(t$band), c("10-20c", "10-20c", "20-35c"))
 })
 
