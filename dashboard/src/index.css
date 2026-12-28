@@ -1,22 +1,71 @@
-/* Theme: liquid metal, cool tones. Follows the visitor's light or dark setting.
-   Chart colors (--model, --fan, --win, --loss) are set in milestone 3. */
+/* Two themes. Dark: black liquid chrome with royal navy accents. Light: white
+   opal metal with a rainbow sheen and dark purple accents. The visitor's system
+   setting picks one until they choose with the header switch (src/lib/theme.ts).
+   Components use only the role tokens below (--accent-text, --chart-price, ...),
+   so each theme sets its own steps rather than flipping one set of colors.
+   Dark, on the panel surface #070b18: ink 16.7:1, muted 6.8:1, accent text 8.3:1,
+   chart model 5.2:1, price 12.4:1. */
 :root {
-  color-scheme: light;
-  --bg: #c5ccd6;
-  --ink: #0b111c;
-  --ink-soft: #2c3646;
-  --muted: #4a5466;
-  --panel: rgb(240 244 250 / 0.74);
-  --panel-strong: rgb(246 248 252 / 0.9);
-  --line: rgb(16 26 44 / 0.12);
-  --metal-hi: #f4f7fb;
-  --metal-mid: #8d98a8;
-  --metal-lo: #3b4555;
-  --accent: #2f5fd0;
-  --up: #0d7556;
-  --down: #b0263d;
-  --warn: #8a5a00;
-  --glow: rgb(255 255 255 / 0.55);
+  color-scheme: dark;
+
+  /* royal navy scale: 800-900 for fills and glows, 400 for chart marks, 300 for text */
+  --navy-950: #02061a;
+  --navy-900: #061033;
+  --navy-800: #0b1d5c;
+  --navy-700: #13307f;
+  --navy-600: #1f45b0;
+  --navy-500: #2f5fd6;
+  --navy-400: #4f7ef0;
+  --navy-300: #86a5ff;
+  --navy-200: #b9cbff;
+
+  --bg: #010207;
+  --ink: #e8edf7;
+  --ink-soft: #c0c9d8;
+  --muted: #8e99ad;
+  --panel: rgb(4 8 22 / 0.76);
+  --panel-strong: rgb(5 10 26 / 0.92);
+  --line: rgb(134 165 255 / 0.15);
+  --metal-hi: #3a4f8f;
+  --metal-mid: #0b1230;
+  --metal-lo: #02040c;
+  --accent: var(--accent-text);
+  --glow: rgb(47 95 214 / 0.2);
+  --scrim: rgb(1 2 8 / 0.74);
+  --chrome: linear-gradient(100deg, #ffffff 0%, #a9b9e0 18%, #f2f5ff 34%, #7d93cf 52%, #ffffff 70%, #b4c3e8 86%, #ffffff 100%);
+  --backdrop:
+    radial-gradient(120% 80% at 70% 20%, var(--navy-800) 0%, transparent 45%),
+    radial-gradient(90% 70% at 15% 80%, var(--metal-mid) 0%, transparent 55%),
+    var(--bg);
+
+  /* accent roles */
+  --accent-text: var(--navy-300);   /* links, section numbers, labels */
+  --accent-mark: var(--navy-400);   /* the model in charts, rules */
+  --accent-strong: var(--navy-500); /* filled controls */
+  --accent-fill: var(--navy-600);   /* selection */
+  --accent-deep: var(--navy-700);   /* the dark end of accent gradients */
+  --accent-soft: var(--navy-200);   /* the bright end of the slider's thumb */
+  --on-accent: #ffffff;
+
+  /* surfaces and depth */
+  --well: rgb(2 6 26 / 0.6);
+  --edge: linear-gradient(135deg, var(--navy-400), var(--metal-hi) 18%, transparent 38%, var(--line) 58%, var(--navy-500) 82%, transparent);
+  --panel-shadow: 0 1px 0 0 rgb(185 203 255 / 0.08) inset, 0 30px 70px -34px rgb(11 29 92 / 0.55);
+  --shadow: rgb(0 0 0 / 0.6);
+
+  /* chart */
+  --chart-price: #c4cede;
+  --chart-dim: #59647f;
+  --chart-grid: rgb(134 165 255 / 0.09);
+  --chart-axis: rgb(134 165 255 / 0.24);
+  --chart-ring: #070b18; /* the panel surface: halos and gaps around marks */
+
+  /* text deltas and status (status always ships with a shape or a word) */
+  --up: #53c556;
+  --down: #f2797b;
+  --warn: #fbb315;
+  --good: #0aac23;
+  --critical: #dc3c3d;
 
   --sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -25,37 +74,65 @@
   --page: 1120px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #04060a;
-    --ink: #e9eef7;
-    --ink-soft: #c3ccda;
-    --muted: #94a0b3;
-    --panel: rgb(10 14 22 / 0.7);
-    --panel-strong: rgb(12 17 26 / 0.88);
-    --line: rgb(200 214 235 / 0.13);
-    --metal-hi: #3a4558;
-    --metal-mid: #161c27;
-    --metal-lo: #05070b;
-    --accent: #9cc2ff;
-    --up: #7fdcbf;
-    --down: #ff9eac;
-    --warn: #f0c070;
-    --glow: rgb(190 215 255 / 0.16);
-  }
+/* Light: white opal with dark purple (#240330) accents. On the panel surface
+   #f7f5fa: ink 16.8:1, muted 6.1:1, accent text 12.4:1, chart model 6.3:1, price
+   14.1:1, slate dots 3.4:1. Status steps stay fixed; text deltas use darker ones. */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f2eff6;
+  --ink: #1a1222;
+  --ink-soft: #3d3546;
+  --muted: #625a6e;
+  --panel: rgb(255 255 255 / 0.74);
+  --panel-strong: rgb(252 251 255 / 0.94);
+  --line: rgb(36 3 48 / 0.12);
+  --metal-hi: #ffffff;
+  --metal-mid: #e6e0ee;
+  --metal-lo: #cfc8d8;
+  --glow: rgb(122 62 166 / 0.1);
+  --scrim: rgb(250 248 253 / 0.72);
+  --chrome: linear-gradient(100deg, #240330 0%, #5f1d82 16%, #1a0224 32%, #8a5aa8 50%, #240330 66%, #4a1166 84%, #240330 100%);
+  --backdrop:
+    radial-gradient(70% 60% at 75% 20%, #f8e6d6 0%, transparent 60%),
+    radial-gradient(60% 55% at 20% 35%, #dcebf3 0%, transparent 60%),
+    radial-gradient(80% 60% at 50% 90%, #ece0f6 0%, transparent 65%),
+    var(--bg);
+
+  --accent-text: #4a1166;
+  --accent-mark: #7a3ea6;
+  --accent-strong: #4a1166;
+  --accent-fill: #4a1166;
+  --accent-deep: #240330;
+  --accent-soft: #e3d2f0;
+  --on-accent: #ffffff;
+
+  --well: rgb(36 3 48 / 0.05);
+  --edge: linear-gradient(135deg, #ffffff, #f4c9dc 16%, transparent 38%, #bfe0ee 58%, #9a6cc0 82%, transparent);
+  --panel-shadow: 0 1px 0 0 rgb(255 255 255 / 0.9) inset, 0 30px 70px -34px rgb(36 3 48 / 0.3);
+  --shadow: rgb(36 3 48 / 0.18);
+
+  --chart-price: #2b2233;
+  --chart-dim: #8a8396;
+  --chart-grid: rgb(36 3 48 / 0.08);
+  --chart-axis: rgb(36 3 48 / 0.22);
+  --chart-ring: #f7f5fa;
+
+  --up: #006c10;
+  --down: #b3261e;
+  --warn: #8a5a00;
 }
 
-/* Chrome text: a slowly moving steel gradient clipped to the letters. */
-:root {
-  --chrome: linear-gradient(100deg, #070b12 0%, #3a4456 20%, #0b111c 38%, #4d586b 56%, #0b111c 74%, #2f3848 88%, #070b12 100%);
-  --scrim: rgb(214 220 229 / 0.78);
+/* switching themes cross-fades the page (where the browser supports it) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.45s;
+  animation-timing-function: var(--ease);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --chrome: linear-gradient(100deg, #ffffff 0%, #b7c2d4 20%, #f4f8ff 38%, #a3afc3 56%, #ffffff 74%, #c8d1df 88%, #ffffff 100%);
-    --scrim: rgb(3 5 9 / 0.72);
-  }
+
+::selection {
+  background: var(--accent-fill);
+  color: var(--on-accent);
 }
 
 *,
@@ -75,7 +152,6 @@ body {
   color: var(--ink);
   font: 400 16px/1.55 var(--sans);
   font-feature-settings: "ss01", "cv11";
-  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -99,8 +175,8 @@ p {
 }
 
 a {
-  color: inherit;
-  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+  color: var(--accent-text);
+  text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
   text-underline-offset: 0.2em;
 }
 

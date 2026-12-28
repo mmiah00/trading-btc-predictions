@@ -3,12 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>My Bitcoin trading record (sample data)</title>
+    <title>Where BTC (sample data)</title>
     <meta name="description" content="An automated system that estimates where Bitcoin is likely to settle each hour, trades on that estimate, and keeps score." />
     <!-- keep search engines out until the public launch (build plan, milestone 9) -->
     <meta name="robots" content="noindex, nofollow" />
-    <meta name="theme-color" content="#c5ccd6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#04060a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#010207" />
+    <script>
+      // Pick the theme before the first paint, so the page never flashes the wrong one.
+      // Same rule as src/lib/theme.ts: the visitor's saved choice, else their system setting.
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem("theme"); } catch (e) {}
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        document.documentElement.dataset.theme = t;
+        document.querySelector('meta[name="theme-color"]').setAttribute("content", t === "light" ? "#f2eff6" : "#010207");
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>

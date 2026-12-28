@@ -14,6 +14,7 @@ h1{font-size:1.9rem;margin:0;letter-spacing:-.01em}
 h2{font-size:1.25rem;margin:40px 0 4px}
 p{margin:4px 0 12px;max-width:70ch}
 .muted{color:var(--muted);font-size:.9rem}
+#price{display:block;font-size:2.6rem;line-height:1.2}
 .sample{border:2px solid var(--signal);color:var(--signal);padding:8px 12px;margin:14px 0;font-weight:600}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
 button{font:inherit;font-size:.9rem;background:transparent;color:var(--ink);border:1px solid var(--line);padding:4px 12px;cursor:pointer}
@@ -37,6 +38,8 @@ th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
 <h1>My Bitcoin trading record</h1>
 <p>An automated system that estimates where Bitcoin is likely to settle each hour, trades on that estimate, and keeps score.</p>
 <div class="sample">Sample data for design only. Every number and price on this page is made up.</div>
+
+<div class="panel" id="now"><span class="muted">Bitcoin now (sample price)</span><b id="price"></b><span id="chg"></span><div class="muted" id="age"></div></div>
 
 <h2>Portfolio</h2>
 <div role="group" aria-label="Record type"><button id="bLive" aria-pressed="true">Live trading</button><button id="bPaper" aria-pressed="false">Paper trading</button></div>
@@ -159,10 +162,17 @@ $('log').innerHTML=signals.map(s=>`<tr><td>${hm(s.t)}</td><td>${s.up?'Above':'Be
 for(const [id,k] of [['bLive','live'],['bPaper','paper']])$(id).onclick=()=>{book=k;$('bLive').setAttribute('aria-pressed',k==='live');$('bPaper').setAttribute('aria-pressed',k==='paper');$('hypo').hidden=k!=='paper';drawPnl()};
 document.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{hours=+b.dataset.h;document.querySelectorAll('[data-h]').forEach(o=>o.setAttribute('aria-pressed',o===b));drawChart()});
 $('level').oninput=drawChart;
-const all=()=>{drawPnl();drawChart();drawCal()};
+let tickAt=Date.now();
+function drawPrice(){const p=prices.at(-1).p,c=(p/priceAt(Date.now()-864e5)-1)*100;
+ $('price').textContent=cents(p).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+ $('chg').textContent=`${c>=0?'Up':'Down'} ${Math.abs(c).toFixed(2)}% in 24 hours`;$('chg').className=c>=0?'win':'loss';
+ $('age').textContent=`Updated ${Math.round((Date.now()-tickAt)/1000)} s ago`}
+setInterval(drawPrice,1000);
+const all=()=>{drawPrice();drawPnl();drawChart();drawCal()};
 all(); addEventListener('resize',all);
 setInterval(()=>{const last=prices.at(-1),now=Date.now(),p=last.p*(1+SIG*Math.sqrt(5/60)*gauss());
  if(now-prices.at(-2).t>60000)prices.push({t:now,p});else{last.t=now;last.p=p}
+ tickAt=now;drawPrice();
  if(!held&&document.activeElement.tagName!=='path')drawChart()},5000);
 </script>
 </body>

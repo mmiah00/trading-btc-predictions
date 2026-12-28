@@ -1,0 +1,228 @@
+/* Chart colors come from the theme (src/index.css, where their contrast is
+   noted). Won and lost are also told apart by shape and fill (filled / hollow),
+   never by color alone. */
+.chart {
+  --c-price: var(--chart-price);
+  --c-model: var(--accent-mark);
+  --c-dim: var(--chart-dim);
+  --c-grid: var(--chart-grid);
+  --c-axis: var(--chart-axis);
+  --c-ring: var(--chart-ring);
+  display: block;
+  overflow: visible;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.grid {
+  stroke: var(--c-grid);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.axis {
+  stroke: var(--c-axis);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.tick,
+.now,
+.region,
+.levelText,
+.endText {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--muted);
+}
+
+.now {
+  fill: var(--ink-soft);
+  font-weight: 600;
+}
+
+.region {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  fill: var(--accent-text);
+}
+
+/* text drawn over marks gets a halo in the surface color */
+.levelText,
+.endText {
+  fill: var(--ink-soft);
+  paint-order: stroke;
+  stroke: var(--c-ring);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.price {
+  fill: none;
+  stroke: var(--c-price);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.endDot,
+.crossDot {
+  fill: var(--c-price);
+  stroke: var(--c-ring);
+  stroke-width: 2;
+}
+
+.fan90,
+.fan50 {
+  fill: var(--c-model);
+  transition: fill 0.4s var(--ease), opacity 0.4s var(--ease);
+}
+
+.fan90 { opacity: 0.12; }
+.fan50 { opacity: 0.2; }
+
+.dot {
+  fill: var(--c-model);
+  stroke: var(--c-ring);
+  stroke-width: 2;
+  transition: fill 0.25s var(--ease);
+}
+
+.dot[data-above="false"] {
+  fill: var(--c-dim);
+}
+
+.fan[data-dim="true"] path,
+.dots[data-dim="true"] .dot {
+  fill: var(--c-dim);
+}
+
+.dots[data-dim="true"] {
+  opacity: 0.55;
+}
+
+.level {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.cross {
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  opacity: 0.55;
+  shape-rendering: crispEdges;
+  pointer-events: none;
+}
+
+.overlay {
+  fill: transparent;
+  cursor: crosshair;
+  outline: none;
+}
+
+.overlay:focus-visible {
+  stroke: var(--accent-text);
+  stroke-width: 2;
+}
+
+.signal {
+  cursor: pointer;
+  outline: none;
+}
+
+.hit {
+  fill: transparent;
+}
+
+.mark {
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.signal[data-won="true"] .mark {
+  fill: var(--good);
+  stroke: var(--good);
+}
+
+.signal[data-won="false"] .mark {
+  fill: var(--c-ring);
+  stroke: var(--critical);
+}
+
+.focusRing {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 2;
+}
+
+/* said over the forecast area when it is greyed or hidden */
+.note {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.note[data-mode="grey"] {
+  place-items: start center;
+}
+
+@media (max-width: 560px) {
+  .note {
+    padding: 8px 4px;
+  }
+
+  .note p {
+    padding: 6px 8px;
+    font-size: 0.75rem;
+  }
+}
+
+.note p {
+  max-width: 26ch;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.tip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  min-width: 150px;
+  max-width: 250px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-strong);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 16px 36px -18px var(--shadow);
+  pointer-events: none;
+}
+
+.tipRow {
+  display: grid;
+  gap: 1px;
+}
+
+.tipRow strong {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tipRow span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}

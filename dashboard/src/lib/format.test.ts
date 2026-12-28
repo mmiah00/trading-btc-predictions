@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MINUS, ago, cents, countdown, money, percent, timeET } from "./format.ts";
+import { MINUS, ago, cents, clockET, countdown, hourET, money, percent, timeET } from "./format.ts";
 
 describe("format", () => {
   it("uses a true minus sign for negatives", () => {
@@ -29,6 +29,8 @@ describe("format", () => {
   it("shows New York time, across the daylight-saving change", () => {
     expect(timeET("2026-12-27T16:00:00Z")).toBe("11:00 AM ET");
     expect(timeET("2026-07-01T16:00:00Z")).toBe("12:00 PM ET");
+    expect(clockET("2026-12-27T16:00:00Z")).toBe("11:00 AM");
+    expect(hourET("2026-12-27T13:00:00Z")).toBe("8 AM");
   });
 
   it("counts down and says how long ago", () => {

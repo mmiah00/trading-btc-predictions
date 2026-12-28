@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { fragment, vertex } from "./shader.ts";
 import styles from "./LiquidMetal.module.css";
 
@@ -6,20 +6,29 @@ const SCALE = 0.5; // render at half resolution; the surface is smooth, so this 
 const MAX_PIXELS = 1_400_000;
 const FRAME_MS = 1000 / 30;
 
+type Handle = { stop: () => void; redraw: () => void };
+
 // The page's full-screen liquid chrome. Decorative only: hidden from screen
 // readers, still for visitors who ask for reduced motion, and replaced by a CSS
 // gradient where WebGL2 isn't available. It starts once the browser is idle and
 // compiles in parallel where supported, so it never delays the page's data.
-export function LiquidMetal() {
+// Switching theme flows from one metal to the other.
+export function LiquidMetal({ light }: { light: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const theme = useRef(light);
+  const handle = useRef<Handle | null>(null);
+
+  useEffect(() => {
+    theme.current = light;
+    handle.current?.redraw();
+  }, [light]);
 
   useEffect(() => {
     const canvas = ref.current!;
-    let stop = () => {};
     let started = false;
     const start = () => {
       started = true;
-      stop = run(canvas);
+      handle.current = run(canvas, theme);
     };
     const idle = typeof requestIdleCallback === "function" ? requestIdleCallback(start, { timeout: 600 }) : setTimeout(start, 60);
     return () => {
@@ -27,19 +36,20 @@ export function LiquidMetal() {
         if (typeof cancelIdleCallback === "function") cancelIdleCallback(idle);
         else clearTimeout(idle);
       }
-      stop();
+      handle.current?.stop();
+      handle.current = null;
     };
   }, []);
 
   return <canvas ref={ref} className={styles.canvas} aria-hidden="true" />;
 }
 
-function run(canvas: HTMLCanvasElement): () => void {
+function run(canvas: HTMLCanvasElement, theme: RefObject<boolean>): Handle {
   const fallback = () => (canvas.dataset.fallback = "true");
   const gl = canvas.getContext("webgl2", { antialias: false, depth: false, powerPreference: "low-power" });
   if (!gl) {
     fallback();
-    return () => {};
+    return { stop: () => {}, redraw: () => {} };
   }
   const parallel = gl.getExtension("KHR_parallel_shader_compile");
   const program = gl.createProgram()!;
@@ -55,13 +65,13 @@ function run(canvas: HTMLCanvasElement): () => void {
   });
   gl.linkProgram(program);
 
-  const dark = matchMedia("(prefers-color-scheme: dark)");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const target = { x: 0.62, y: 0.6, on: 0 };
   const pointer = { ...target };
   const t0 = performance.now();
   let frame = 0, last = -Infinity, failed = false;
-  let u: Record<"res" | "time" | "pointer" | "pointerOn" | "scroll" | "dark", WebGLUniformLocation | null> | null = null;
+  let light = theme.current ? 1 : 0; // eased toward the chosen theme
+  let u: Record<"res" | "time" | "pointer" | "pointerOn" | "scroll" | "light", WebGLUniformLocation | null> | null = null;
 
   // Returns false until the program is ready; never blocks waiting for the compiler.
   const ready = () => {
@@ -76,7 +86,7 @@ function run(canvas: HTMLCanvasElement): () => void {
     }
     gl.useProgram(program);
     const at = (name: string) => gl.getUniformLocation(program, name);
-    u = { res: at("uRes"), time: at("uTime"), pointer: at("uPointer"), pointerOn: at("uPointerOn"), scroll: at("uScroll"), dark: at("uDark") };
+    u = { res: at("uRes"), time: at("uTime"), pointer: at("uPointer"), pointerOn: at("uPointerOn"), scroll: at("uScroll"), light: at("uLight") };
     return true;
   };
 
@@ -95,12 +105,14 @@ function run(canvas: HTMLCanvasElement): () => void {
     pointer.x += (target.x - pointer.x) * ease;
     pointer.y += (target.y - pointer.y) * ease;
     pointer.on += (target.on - pointer.on) * ease * 0.6;
+    const want = theme.current ? 1 : 0;
+    light = still.matches || Math.abs(want - light) < 0.002 ? want : light + (want - light) * 0.12;
     gl.uniform2f(u.res, canvas.width, canvas.height);
     gl.uniform1f(u.time, still.matches ? 40 : (now - t0) / 1000 + 40);
     gl.uniform2f(u.pointer, pointer.x, pointer.y);
     gl.uniform1f(u.pointerOn, still.matches ? 0 : pointer.on);
     gl.uniform1f(u.scroll, Math.min(scrollY / innerHeight, 1.5));
-    gl.uniform1f(u.dark, dark.matches ? 1 : 0);
+    gl.uniform1f(u.light, light);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return true;
   };
@@ -141,17 +153,16 @@ function run(canvas: HTMLCanvasElement): () => void {
   addEventListener("scroll", redraw, { passive: true });
   addEventListener("pointermove", onMove, { passive: true });
   document.documentElement.addEventListener("pointerleave", onLeave);
-  dark.addEventListener("change", redraw);
   still.addEventListener("change", restart);
-  return () => {
+  const stop = () => {
     cancelAnimationFrame(frame);
     removeEventListener("resize", onResize);
     removeEventListener("scroll", redraw);
     removeEventListener("pointermove", onMove);
     document.documentElement.removeEventListener("pointerleave", onLeave);
-    dark.removeEventListener("change", redraw);
     still.removeEventListener("change", restart);
     shaders.forEach((s) => gl.deleteShader(s));
     gl.deleteProgram(program);
   };
+  return { stop, redraw };
 }

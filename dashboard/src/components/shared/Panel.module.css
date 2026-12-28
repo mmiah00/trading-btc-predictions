@@ -8,12 +8,10 @@
   background: var(--panel);
   backdrop-filter: blur(22px) saturate(1.35);
   -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  box-shadow:
-    0 1px 0 0 rgb(255 255 255 / 0.08) inset,
-    0 30px 60px -30px rgb(0 0 0 / 0.45);
+  box-shadow: var(--panel-shadow);
 }
 
-/* chrome edge: a steel gradient drawn only on the border ring */
+/* chrome edge: a metal gradient drawn only on the border ring */
 .panel::before {
   content: "";
   position: absolute;
@@ -21,7 +19,7 @@
   z-index: -1;
   padding: 1px;
   border-radius: inherit;
-  background: linear-gradient(135deg, var(--metal-hi), transparent 30%, var(--line) 55%, var(--metal-hi) 80%, transparent);
+  background: var(--edge);
   mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);

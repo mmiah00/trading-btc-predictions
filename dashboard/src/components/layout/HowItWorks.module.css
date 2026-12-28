@@ -45,6 +45,35 @@
   font-size: 0.9rem;
 }
 
+.source {
+  margin-top: 20px;
+}
+
+.source a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 0.3s var(--ease), color 0.3s var(--ease), box-shadow 0.3s var(--ease);
+}
+
+.source a:hover {
+  border-color: var(--accent-mark);
+  color: var(--accent-text);
+  box-shadow: 0 8px 24px -14px var(--accent-strong);
+}
+
+.source svg {
+  fill: currentColor;
+}
+
 @media (max-width: 640px) {
   .step {
     grid-template-columns: 2.4em 1fr auto;

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { LiquidMetal } from "./components/background/LiquidMetal.tsx";
 import { StatePicker } from "./components/dev/StatePicker.tsx";
 import { CurrentPrice } from "./components/layout/CurrentPrice.tsx";
@@ -6,6 +6,8 @@ import { Footer } from "./components/layout/Footer.tsx";
 import { Header } from "./components/layout/Header.tsx";
 import { HowItWorks } from "./components/layout/HowItWorks.tsx";
 import { StatusBadge } from "./components/layout/StatusBadge.tsx";
+import { ThemeToggle } from "./components/layout/ThemeToggle.tsx";
+import { MarketSection } from "./components/market/MarketSection.tsx";
 import { NextSettlement } from "./components/market/NextSettlement.tsx";
 import { Panel } from "./components/shared/Panel.tsx";
 import { Placeholder } from "./components/shared/Placeholder.tsx";
@@ -13,8 +15,9 @@ import { Section } from "./components/shared/Section.tsx";
 import type { Book } from "./data/schema.ts";
 import { useReport } from "./data/useReport.ts";
 import { fixturesBase, useSampleLive, useSampleStates } from "./data/useSample.ts";
-import { ago, money, percent, timeET } from "./lib/format.ts";
+import { ago, money, percent } from "./lib/format.ts";
 import { deriveStatus } from "./lib/status.ts";
+import { useTheme } from "./lib/theme.ts";
 import { useNow } from "./lib/useNow.ts";
 import styles from "./App.module.css";
 
@@ -28,6 +31,7 @@ const bookLine = (name: string, b: Book) =>
 const failed = (what: string, err: Error | null) => (err ? `Couldn't load ${what}: ${err.message}` : `Loading ${what}…`);
 
 export default function App() {
+  const [theme, setTheme] = useTheme();
   const [stateName, setStateName] = useState(initialState);
   const states = useSampleStates();
   const state = states.data?.find((s) => s.name === stateName) ?? states.data?.[0];
@@ -53,19 +57,14 @@ export default function App() {
   };
 
   const signals = live.data?.signals?.signals ?? [];
-  const p = portfolio.data, c = calibration.data, h = live.data?.history;
-  let marketLine: ReactNode = failed("the live feed", live.error);
-  if (live.data)
-    marketLine = f?.quantiles
-      ? `Model v${f.modelVersion}: ${f.quantiles.length} quantiles and a ${f.fan.length}-point fan to ${timeET(f.settlesAt)}. ${h?.points.length ?? 0} prices over 24 hours, ${live.data.ticks.length} live ticks.`
-      : `No forecast published. ${h?.points.length ?? 0} prices over 24 hours.`;
-
+  const p = portfolio.data, c = calibration.data;
   return (
     <>
-      <LiquidMetal />
+      <LiquidMetal light={theme === "light"} />
       <main className={styles.page}>
         <Header
           badge={<StatusBadge status={live.data ? status : live.isError || states.isError ? "stale" : "connecting"} detail={live.isError || states.isError ? "feed unavailable" : detail} />}
+          actions={<ThemeToggle theme={theme} onChange={setTheme} />}
           sample={sample}
         >
           <CurrentPrice tick={live.data?.ticks.at(-1)} now={now} sample={sample} />
@@ -86,13 +85,9 @@ export default function App() {
         <Section
           number={2}
           title="Price, signals and the next settlement"
-          lede="The shaded fan will show the model's 50% and 90% ranges up to the next settlement. Each dot is a 1-in-50 outcome: a spread of possibilities, not a price target."
+          lede="The shaded fan shows the model's 50% and 90% ranges up to the next settlement. Each dot on the right is a 1-in-50 outcome: a spread of possibilities, not a price target."
         >
-          <Panel>
-            <Placeholder milestone={3} height={380} what="Price history, settled signals, the forecast fan, the 50-dot plot and the price-level slider.">
-              {marketLine}
-            </Placeholder>
-          </Panel>
+          <MarketSection key={state?.name} live={live.data} now={now} status={status} />
         </Section>
 
         <Section

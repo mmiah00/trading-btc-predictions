@@ -32,9 +32,11 @@ Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run 
 | `src/data/schema.ts` | The data contract. Everything a visitor receives must pass it; unknown fields are rejected. |
 | `src/data/live.ts` | Turns socket messages into page state. The live feed (milestone 5) and the sample replay share it. |
 | `src/data/useReport.ts`, `useSample.ts` | Load the daily files and the sample states. |
-| `src/lib/` | Status rules (`status.ts`), formatting (`format.ts`), the page clock. |
+| `src/lib/` | Status rules (`status.ts`), formatting (`format.ts`), reading a chance off the 50 outcomes (`probability.ts`), price series (`series.ts`), the theme switch (`theme.ts`), the page clock. |
+| `src/index.css` | Both themes. Components use only its role colors (`--accent-text`, `--chart-price`, ...), so a theme is changed in one place. |
 | `src/components/background/` | The liquid-metal WebGL background. Its look is set by the constants at the top of `shader.ts`. |
-| `src/components/` | Page parts: `layout/`, `market/`, `shared/` (glass panel, numbered section, placeholder), `dev/`. |
+| `src/components/market/` | The price chart. `layout.ts` sets the shared scales; `PriceChart.tsx` stacks the layers (fan, dots, level line, price, signals); `level.ts` sets the slider's range; `describe.ts` words each signal. |
+| `src/components/` | Other page parts: `layout/`, `shared/` (glass panel, numbered section, chart frame, placeholder), `dev/`. |
 | `scripts/fixtures.ts` | The seeded sample-data generator. Levels follow the paper-trading log. |
 | `public/fixtures/<state>/` | `live.json` (socket messages a new visitor gets), `portfolio.json`, `calibration.json`. |
 

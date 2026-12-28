@@ -1,7 +1,9 @@
-// Liquid chrome: a slowly flowing surface (domain-warped noise with raised,
-// rounded ridges along its contours) shaded as a mirror in a dark studio with
-// two soft lights. Dark theme: glossy black with chrome highlights where the
-// surface curves. Light theme: brushed silver with soft dark folds.
+// Liquid metal: a slowly flowing surface (domain-warped noise with raised,
+// rounded ridges along its contours), shaded two ways and blended by uLight.
+// Dark: a mirror in a dark studio, two soft silver-blue lights above and a royal
+// navy glow bouncing up from below; mostly glossy black, highlights only where
+// the surface curves. Light: white pearl with a thin-film rainbow sheen whose hue
+// follows the surface's angle and height, like a holographic wrap.
 
 export const vertex = /* glsl */ `#version 300 es
 void main() {
@@ -17,7 +19,7 @@ uniform float uTime;      // seconds
 uniform vec2 uPointer;    // 0..1, y up, smoothed
 uniform float uPointerOn; // 0..1
 uniform float uScroll;    // 0 at the top, 1 one screen down
-uniform float uDark;      // 1 dark theme, 0 light
+uniform float uLight;     // 0 dark chrome, 1 white opal (eased between)
 
 out vec4 outColor;
 
@@ -64,33 +66,46 @@ float height(vec2 p, vec2 pp) {
   return 0.42 * n + 0.2 * r1 + 0.08 * r2 + uPointerOn * 0.06 * exp(-dot(d, d) * 4.0);
 }
 
-vec3 studioDark(vec3 r) {
+// Brightness and color of the studio seen in reflected direction r.
+vec3 studio(vec3 r) {
   float tilt = smoothstep(0.06, 0.6, 1.0 - r.z);   // flat areas face the dark room and stay black
-  float key = pow(max(dot(r, normalize(vec3(-0.55, 0.62, 0.56))), 0.0), 16.0);
-  float strip = pow(max(dot(r, normalize(vec3(0.72, 0.12, 0.68))), 0.0), 70.0);
-  float band = exp(-pow((r.y - 0.52) / 0.06, 2.0)) * tilt;   // a long softbox: thin highlight lines
+  float key = pow(max(dot(r, normalize(vec3(-0.55, 0.62, 0.56))), 0.0), 18.0);
+  float strip = pow(max(dot(r, normalize(vec3(0.72, 0.12, 0.68))), 0.0), 80.0);
+  float band = exp(-pow((r.y - 0.52) / 0.05, 2.0)) * tilt;   // a long softbox: thin highlight lines
+  float navy = pow(max(dot(r, normalize(vec3(0.15, -0.75, 0.62))), 0.0), 3.0) * tilt;
   float rim = smoothstep(0.65, 0.98, 1.0 - r.z);
-  vec3 c = vec3(0.003, 0.004, 0.007);
-  c += key * vec3(0.84, 0.89, 0.98) * 1.2;
-  c += strip * vec3(1.35, 1.4, 1.45);
-  c += band * vec3(0.62, 0.68, 0.80);
-  c += rim * vec3(0.04, 0.055, 0.09);
+  vec3 c = vec3(0.002, 0.003, 0.008);
+  c += key * vec3(0.66, 0.74, 0.92) * 0.85;
+  c += strip * vec3(0.95, 1.0, 1.1);
+  c += band * vec3(0.36, 0.44, 0.66);
+  c += navy * vec3(0.05, 0.11, 0.42);                       // royal navy bounce light
+  c += rim * vec3(0.03, 0.06, 0.16);
   return c;
 }
 
-vec3 studioLight(vec3 r) {
-  float sky = smoothstep(-0.7, 0.8, r.y);
-  float key = pow(max(dot(r, normalize(vec3(-0.5, 0.6, 0.62))), 0.0), 5.0);
-  float fold = smoothstep(0.22, 0.7, 1.0 - r.z) * smoothstep(0.15, -0.55, r.y);
-  float glint = pow(max(dot(r, normalize(vec3(0.62, 0.34, 0.71))), 0.0), 46.0);
-  vec3 c = mix(vec3(0.48, 0.52, 0.59), vec3(0.80, 0.83, 0.88), sky);
-  c += key * vec3(0.16, 0.17, 0.19);
-  c = mix(c, vec3(0.10, 0.12, 0.16), fold * 0.8);
-  return c + glint * 0.55;
+// Pastel rainbow, as from a thin film: t is the film's phase.
+vec3 rainbow(float t) {
+  return 0.5 + 0.5 * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
 }
 
-vec3 studio(vec3 r) {
-  return mix(studioLight(r), studioDark(r), uDark);
+// White opal seen in reflected direction r, at surface height h and position p.
+vec3 opal(vec3 r, float h, vec2 p) {
+  float tilt = smoothstep(0.02, 0.7, 1.0 - r.z);           // where the surface turns away
+  float key = pow(max(dot(r, normalize(vec3(-0.55, 0.62, 0.56))), 0.0), 8.0);
+  float strip = pow(max(dot(r, normalize(vec3(0.72, 0.12, 0.68))), 0.0), 70.0);
+  float band = exp(-pow((r.y - 0.5) / 0.07, 2.0)) * tilt;
+  float under = pow(max(dot(r, normalize(vec3(0.15, -0.75, 0.62))), 0.0), 2.0) * tilt;
+  // pearl body, shading to a soft lavender grey where it curves away
+  vec3 c = vec3(0.962, 0.958, 0.972) - tilt * vec3(0.1, 0.11, 0.075) - under * vec3(0.06, 0.07, 0.035);
+  // the sheen: soft bands of pastel color, strongest where the metal curves,
+  // sliding as it flows; flat areas stay close to white
+  float film = 0.7 * h + 0.5 * (0.6 * r.x + 0.45 * r.y) + 0.18 * p.x + 0.12 * p.y + uTime * 0.006;
+  vec3 tint = mix(vec3(1.0), rainbow(film * 1.2), 0.42);
+  c *= mix(vec3(1.0), tint, 0.1 + 0.5 * tilt * tilt);
+  c += key * vec3(1.0, 0.99, 0.97) * 0.3;
+  c += strip * 0.55;
+  c += band * 0.16 * mix(vec3(1.0), rainbow(film * 1.2 + 0.5), 0.4);
+  return c;
 }
 
 float grain(vec2 p) {
@@ -110,18 +125,24 @@ void main() {
   vec3 n = normalize(vec3((h0 - hx) / e * BUMP, (h0 - hy) / e * BUMP, 1.0));
   vec3 r = reflect(vec3(0.0, 0.0, -1.0), n);
 
-  vec3 col = studio(r);
-  col.b = mix(col.b, studio(normalize(r + vec3(FRINGE, -FRINGE, 0.0))).b * 1.08, 0.6);
-
-  // soft highlight roll-off in the dark theme
-  col = mix(col, 1.0 - exp(-col * 1.25), uDark);
-
-  // calmer further down the page, so the data reads clearly
-  float calm = smoothstep(0.0, 1.0, uScroll) * 0.5;
-  col = mix(col, mix(vec3(0.76, 0.79, 0.84), vec3(0.012, 0.016, 0.026), uDark), calm);
-
   vec2 uv = frag / uRes;
-  col *= 1.0 - 0.3 * uDark * pow(length(uv - 0.5) * 1.25, 2.0);   // vignette in the dark theme
-  col += (grain(frag + fract(uTime) * 61.0) - 0.5) * 0.024;
+  float vig = pow(length(uv - 0.5) * 1.25, 2.0);
+  float calm = smoothstep(0.0, 1.0, uScroll);               // calmer further down, so the data reads clearly
+
+  vec3 dark = vec3(0.0), light = vec3(0.0);
+  if (uLight < 0.999) {
+    dark = studio(r);
+    dark.b = mix(dark.b, studio(normalize(r + vec3(FRINGE, -FRINGE, 0.0))).b * 1.08, 0.6);
+    dark = 1.0 - exp(-dark * 1.2);                           // soft highlight roll-off
+    dark = mix(dark, vec3(0.006, 0.01, 0.026), calm * 0.5);
+    dark *= 1.0 - 0.32 * vig;
+  }
+  if (uLight > 0.001) {
+    light = clamp(opal(r, h0, p), 0.0, 1.0);
+    light = mix(light, vec3(0.955, 0.948, 0.968), calm * 0.55);
+    light *= 1.0 - 0.09 * vig * vec3(1.0, 1.06, 0.92);       // a faint lavender edge
+  }
+  vec3 col = mix(dark, light, uLight);
+  col += (grain(frag + fract(uTime) * 61.0) - 0.5) * mix(0.024, 0.014, uLight);
   outColor = vec4(col, 1.0);
 }`;
