@@ -26,7 +26,7 @@ sample_events <- function(forecasts, settlements, o = test_settings) {
   s[sample.int(nrow(s), min(o$events, nrow(s))), ]
 }
 
-fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
+source("research/fees.R")   # Kalshi's taker fee, shared with the model
 logit <- function(p) qlogis(pmin(pmax(p, 0.001), 0.999))
 log_loss <- function(p, y) { p <- pmin(pmax(p, 0.001), 0.999); -(y * log(p) + (1 - y) * log(1 - p)) }
 

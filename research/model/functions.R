@@ -1,5 +1,5 @@
 # The full prediction: where BTC will settle (center), how uncertain that is (width), and whether to buy.
-source("research/history/history.R"); source("research/volatility/functions.R")
+source("research/history/history.R"); source("research/volatility/functions.R"); source("research/fees.R")
 suppressMessages(library(pricingcore))
 model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.01, min_cost = 0.05, max_cost = 0.95,
                        holdout = "2026-11-01", train_months = 12,
@@ -8,7 +8,6 @@ model_settings <- list(vol = "har_volume", nu = 5, max_shift = 0.5, buffer = 0.0
                        fixed = 1,          # at $25, one contract per trade (Decision 73); NULL sizes by Kelly instead, for a larger account
                        kelly = 0.25,       # share of the Kelly stake when fixed is NULL (Section 12)
                        event_cap = 0.04)   # most that can be lost on one event, as a share of the bankroll: $1 of $25
-fee <- function(price, n) ceiling(round(7 * n * price * (1 - price), 6)) / 100 / n
 
 # Direction inputs, fixed before testing. All are known at the moment of the forecast.
 #   ret_*    return over the past 5 min to 1 day, in units of typical moves
@@ -56,8 +55,8 @@ shifted_score <- function(d, shift, nu = model_settings$nu) log_score(d$settle, 
 #   d: strike, bid, ask (YES prices in dollars; NA where a side is empty) and model_yes, the model's chance of ending above.
 #   trust: how far to move from Kalshi's mid toward the model, p = mid + trust * (model - mid) (Decision 50).
 #   allowed: strikes that may be traded.
-# Kalshi rounds the fee up to the cent on each order, so one contract pays the most per contract. The choice is made at
-# that cost; with more contracts the fee is spread thinner, and `cost` is then the cost per contract for the number bought.
+# The choice is made at the cost of one contract, fee included (research/fees.R); `cost` is then the cost per contract
+# for the number bought.
 pick_trade <- function(d, trust = 1, allowed = TRUE, o = model_settings, bankroll = o$bankroll) {
   d$mid <- (coalesce(d$bid, 0) + coalesce(d$ask, 1)) / 2; d$p <- d$mid + trust * (d$model_yes - d$mid)
   yes <- d$ask + fee(d$ask, 1); no <- 1 - d$bid + fee(d$bid, 1)

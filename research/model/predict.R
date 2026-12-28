@@ -29,7 +29,8 @@ if (identical(args[1], "score")) {
   # Both times of an hour bet on the same settlement, so they are reported apart and never added together.
   # Each model version is reported apart too. Version 2 added the weekend correction; version 3 trusts the model
   # partly (the trust column), skips strikes near Kalshi's center, and sizes trades for the account. Version 4 centers
-  # on the index Kalshi relays (center_source) and skips hours with a scheduled release.
+  # on the index Kalshi relays (center_source) and skips hours with a scheduled release. Version 5 buys one contract per
+  # trade; version 6 charges Kalshi's fee as it is (rounded up to $0.0001, not to the cent).
   for (v in sort(unique(d$version))) for (w in unique(d$when)) { k <- d$version == v & d$when == w; t <- d$profit[k & !is.na(d$profit)]; n <- length(t)
     if (!any(k)) next
     cat(sprintf("version %d, %s before: %d decisions, %d trades", v, w, sum(k), n))

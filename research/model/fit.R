@@ -14,8 +14,9 @@ trust_file <- file.path(dir, "trust.rds"); if (!file.exists(trust_file)) stop("r
 trust <- readRDS(trust_file)
 # Version 2 added the weekend correction; version 3 the trust weight and skipping strikes near Kalshi's center;
 # version 4 the relayed index as the center and skipping hours with a scheduled release (both in predict.R);
-# version 5 one contract per trade at $25 instead of quarter Kelly (model_settings$fixed, Decision 73).
-saveRDS(list(season = season, vol = vol_fit(x, b$d, seq_len(nrow(b$d))), calibration = calibration, trust = trust$w, fitted_to = end, version = 5), file.path(dir, "model.rds"))
+# version 5 one contract per trade at $25 instead of quarter Kelly (model_settings$fixed, Decision 73);
+# version 6 Kalshi's fee as charged, rounded up to $0.0001 instead of to the cent (research/fees.R).
+saveRDS(list(season = season, vol = vol_fit(x, b$d, seq_len(nrow(b$d))), calibration = calibration, trust = trust$w, fitted_to = end, version = 6), file.path(dir, "model.rds"))
 cat(sprintf("trust in the model against Kalshi's price: %.2f (fitted on %s to %s)\n", trust$w, trust$from, trust$to))
 print(calibration[calibration$type == "weekend", ], row.names = FALSE)
 cat("model saved, fitted on data to", format(as.POSIXct(end, origin = "1970-01-01", tz = "UTC")), "UTC\n")

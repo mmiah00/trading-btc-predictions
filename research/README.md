@@ -87,7 +87,7 @@ Rscript research/model/predict.R score  # how past decisions have done
 - **Release hours:** no trade in an hour that contains a CPI report, a jobs report, or an FOMC statement or press conference (`calendar/releases.csv`). BTC moves 6 to 30 times more than usual in the 5 minutes after these, and the volatility forecast doesn't know that yet (see E5 below).
 - **Decision:** buy when the trusted chance is higher than the full cost of one contract, including the fee, by at least 1 cent.
 - **How many:** one contract per trade, with at most $1 at risk on one event (`fixed` and `event_cap` in `model/functions.R`). At $25 a quarter of the Kelly stake is less than one contract for most edges, so Kelly sizing is switched off until the account is bigger (`fixed = NULL` turns it back on). Kalshi rounds the fee up to the cent on each order, which costs one-contract orders the most per contract, and every cost here uses that fee.
-- **On past prices:** with $25 and one contract per trade, this traded in about one hour in six. Over six months it made +$5.68 deciding 30 minutes before and −$5.04 deciding 15 minutes before, and neither is clearly different from zero. The worst day lost $0.94. Treat the results as practice.
+- **On past prices:** with $25, one contract per trade and Kalshi's real fee (version 6), this traded in about one hour in four. Over six months it made +$6.59 deciding 30 minutes before (+2.5¢ per contract) and −$5.21 deciding 15 minutes before (−2.1¢), and neither is clearly different from zero. The worst day lost $1.62. Treat the results as practice.
 
 `Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later. `flow.R` does the same for buying and selling pressure on Coinbase, from trades downloaded by `flow_download.R`. Neither found anything that predicts the last 15 minutes.
 
@@ -102,7 +102,7 @@ research/model/deploy/results.sh <server-ip>    # copy the decisions here and sc
 
 The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
 
-- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 the relayed-index center and the skipped release hours; version 5 one contract per trade).
+- After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 the relayed-index center and the skipped release hours; version 5 one contract per trade; version 6 Kalshi's fee as charged, rounded up to $0.0001 instead of to the cent, in `research/fees.R`).
 - The release calendar runs to December 2027. From 45 days before it ends, each decision prints a warning; add the next year's dates to `calendar/releases.csv` and run `deploy.sh` again.
 - To pause: `ssh` in and run `sudo systemctl stop kalshi-paper.timer`. Use `start` to resume.
 - To see recent decisions on the server: `journalctl -u kalshi-paper -n 40`

@@ -46,8 +46,9 @@ test_that("strikes near Kalshi's center are skipped, and the trade moves elsewhe
   r <- decide(k, h$b, h$a, 50000, 200, trust = .4); expect_equal(r$p, r$mid + .4 * (r$model_yes - r$mid))
 })
 
-test_that("trades are sized for the account, and the fee for one contract is the dearest", {
-  expect_equal(fee(.5, 1), .02); expect_equal(fee(.5, 100), .0175); expect_equal(fee(.1, 1), .01)   # rounded up to the cent per order
+test_that("trades are sized for the account, and the fee is Kalshi's", {
+  expect_equal(fee(.5, 1), .0175); expect_equal(fee(.5, 100), .0175); expect_equal(fee(.1, 1), .0063)   # rounded up to $0.0001
+  expect_equal(fee(.01, 1), .0007); expect_equal(fee(.82, 1), .0104)                          # as the demo charged; $0.010332 rounds up
   expect_equal(size_trade(.6, .537, 25), 1); expect_equal(size_trade(.15, .106, 25), 1); expect_equal(size_trade(.5, .5, 25), 0)   # at $25: one
   expect_equal(size_trade(.99, .95, .9), 0)                                                    # $0.036 at risk allowed: not even one
   big <- list(bankroll = 10000, fixed = NULL, kelly = .25, event_cap = .04)                   # sizing by Kelly, for a larger account
