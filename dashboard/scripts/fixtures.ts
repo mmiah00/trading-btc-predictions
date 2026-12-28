@@ -182,16 +182,25 @@ function portfolio(live: Book, paper: Book, settled = SETTLED): Portfolio {
   return { ...base(settled + REPORT_LAG), settledThrough: iso(settled), live, paper };
 }
 
+// About 7 forecasts per settled hour. The 95% range is a Wilson interval on the
+// effective count (forecasts / 7), standing in for R's clustered range.
 function calibration(): Calibration {
   const { u, gauss } = random(41);
+  const perEvent = 7;
+  const r3 = (x: number) => Math.round(x * 1000) / 1000;
   const bins = Array.from({ length: 10 }, (_, k) => {
-    const forecast = Math.round((0.05 + 0.1 * k + 0.01 * (u() - 0.5)) * 1000) / 1000;
-    const observed = Math.round(Math.min(1, Math.max(0, forecast + 0.022 * gauss())) * 1000) / 1000;
-    return { forecast, observed, n: 150 + Math.floor(u() * 170) + (k === 0 || k === 9 ? 120 : 0) };
+    const forecast = r3(0.05 + 0.1 * k + 0.01 * (u() - 0.5));
+    const observed = r3(Math.min(1, Math.max(0, forecast + 0.022 * gauss())));
+    const n = 150 + Math.floor(u() * 170) + (k === 0 || k === 9 ? 120 : 0);
+    const m = n / perEvent, z = 1.96, mid = (observed + (z * z) / (2 * m)) / (1 + (z * z) / m);
+    const half = (z / (1 + (z * z) / m)) * Math.sqrt((observed * (1 - observed)) / m + (z * z) / (4 * m * m));
+    return { forecast, observed, low: r3(Math.min(observed, mid - half)), high: r3(Math.max(observed, mid + half)), n };
   });
   const forecasts = bins.reduce((n, b) => n + b.n, 0);
-  return { ...base(DAILY_AT), forecasts, events: Math.round(forecasts / 7), bins, coverage50: 0.487, coverage90: 0.884 };
+  return { ...base(DAILY_AT), forecasts, events: Math.round(forecasts / perEvent), bins, coverage50: 0.487, coverage90: 0.884 };
 }
+
+const emptyCalibration: Calibration = { ...base(DAILY_AT), forecasts: 0, events: 0, bins: [], coverage50: null, coverage90: null };
 
 // ---- scenarios ------------------------------------------------------------
 
@@ -206,6 +215,7 @@ export const scenarios: Scenario[] = [
   { name: "losing-streak", label: "Losing streak", now: iso(NOW), note: "Paper trading has lost money for the last 14 days." },
   { name: "restricted", label: "Kalshi fields removed", now: iso(NOW), note: "Signals without strike levels or settlement values." },
   { name: "report-late", label: "Record update late", now: iso(NOW), note: `The hourly portfolio update is ${LATE_BY} hours late.` },
+  { name: "fresh-start", label: "Just launched", now: iso(NOW), note: "No settled forecasts, trades or signals yet: every empty state at once." },
 ];
 
 export function buildFixtures(): Map<string, unknown> {
@@ -227,7 +237,7 @@ export function buildFixtures(): Map<string, unknown> {
       : forecast(feedAt - 600, "ok");
     const live: Envelope[] = [
       { type: "history", data: h.price },
-      { type: "signals", data: signals(h.at, feedAt - 30_000, s.name !== "restricted") },
+      { type: "signals", data: s.name === "fresh-start" ? { ...base(feedAt - 30_000), signals: [] } : signals(h.at, feedAt - 30_000, s.name !== "restricted") },
       { type: "forecast", data: f },
       ...ticks(feedAt - 4_000, h.price.points[0]![1]).map((t): Envelope => ({ type: "tick", data: t })),
     ];
@@ -235,8 +245,9 @@ export function buildFixtures(): Map<string, unknown> {
     const paper = s.name === "losing-streak" ? book(5, 56, 0.014, 14, today) : b.paper;
     const settled = s.name === "report-late" ? SETTLED - LATE_BY * HOUR : SETTLED;
     files.set(`${s.name}/live.json`, live);
-    files.set(`${s.name}/portfolio.json`, portfolio(s.name === "no-trades" ? emptyBook : b.live, paper, settled));
-    files.set(`${s.name}/calibration.json`, cal);
+    const fresh = s.name === "fresh-start";
+    files.set(`${s.name}/portfolio.json`, portfolio(s.name === "no-trades" || fresh ? emptyBook : b.live, fresh ? emptyBook : paper, settled));
+    files.set(`${s.name}/calibration.json`, fresh ? emptyCalibration : cal);
   }
   files.set("index.json", scenarios);
   return files;

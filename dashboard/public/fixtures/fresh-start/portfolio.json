@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-27T15:04:00Z",
+  "isSample": true,
+  "settledThrough": "2026-12-27T15:00:00Z",
+  "live": {
+    "days": [],
+    "summary": {
+      "netUsd": 0,
+      "events": 0,
+      "meanPerEventUsd": null,
+      "ci95Usd": null,
+      "maxDrawdownUsd": 0
+    }
+  },
+  "paper": {
+    "days": [],
+    "summary": {
+      "netUsd": 0,
+      "events": 0,
+      "meanPerEventUsd": null,
+      "ci95Usd": null,
+      "maxDrawdownUsd": 0
+    }
+  }
+}

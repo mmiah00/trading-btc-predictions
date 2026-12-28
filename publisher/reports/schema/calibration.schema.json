@@ -40,6 +40,16 @@
             "minimum": 0,
             "maximum": 1
           },
+          "low": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "high": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
           "n": {
             "type": "integer",
             "exclusiveMinimum": 0,
@@ -49,6 +59,8 @@
         "required": [
           "forecast",
           "observed",
+          "low",
+          "high",
           "n"
         ],
         "additionalProperties": false

@@ -197,7 +197,8 @@ export const Calibration = z.strictObject({
   ...base,
   forecasts: z.number().int().nonnegative(),
   events: z.number().int().nonnegative(),
-  bins: z.array(z.strictObject({ forecast: prob, observed: prob, n: z.number().int() })),
+  // low, high: R's 95% range for the observed rate, clustered by event
+  bins: z.array(z.strictObject({ forecast: prob, observed: prob, low: prob, high: prob, n: z.number().int() })),
   coverage50: prob.nullable(),
   coverage90: prob.nullable(),
 });
@@ -450,10 +451,14 @@ Fixtures to create: normal, stale, halted, settling, no trades, long losing stre
 
 Start with 1, then 3. The chart is the hardest part and will test whether the data contract is right.
 
-**Progress (December 28, 2026):** milestones 1, 2 and 3 are done on sample data.
+**Progress (December 28, 2026):** milestones 1 to 4 are done on sample data. Every section of the page is built; what remains is the live data (milestones 5 to 7).
 
 - **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
 - **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.
+- **Calibration and signal log (4):**
+  - **Calibration:** plots the model's chance against how often it happened, one dot per bin sized by its forecast count. Each dot has R's 95% range, clustered by event, so a reader can tell noise from a real miss; the contract now carries `low` and `high` per bin. Beside the chart: how often the fan's 50% and 90% ranges held, against those targets.
+  - **Signal log:** lists the last 24 hours of settled signals, newest first, and compares the wins with the number the model expected. It is a table on wide screens and one card per signal on phones. Results are shown by fill and word; withheld strike levels and settlement values never appear.
+  - **Empty states:** the "Just launched" sample state shows every section with no data.
 
 ## 12. Launch checklist
 

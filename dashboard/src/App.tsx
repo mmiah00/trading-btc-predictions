@@ -7,15 +7,15 @@ import { Header } from "./components/layout/Header.tsx";
 import { HowItWorks } from "./components/layout/HowItWorks.tsx";
 import { StatusBadge } from "./components/layout/StatusBadge.tsx";
 import { ThemeToggle } from "./components/layout/ThemeToggle.tsx";
+import { CalibrationSection } from "./components/calibration/CalibrationSection.tsx";
 import { MarketSection } from "./components/market/MarketSection.tsx";
 import { PortfolioSection } from "./components/portfolio/PortfolioSection.tsx";
+import { SignalTable } from "./components/signals/SignalTable.tsx";
 import { NextSettlement } from "./components/market/NextSettlement.tsx";
-import { Panel } from "./components/shared/Panel.tsx";
-import { Placeholder } from "./components/shared/Placeholder.tsx";
 import { Section } from "./components/shared/Section.tsx";
 import { useReport } from "./data/useReport.ts";
 import { fixturesBase, useSampleLive, useSampleStates } from "./data/useSample.ts";
-import { ago, percent } from "./lib/format.ts";
+import { ago } from "./lib/format.ts";
 import { deriveStatus } from "./lib/status.ts";
 import { useTheme } from "./lib/theme.ts";
 import { useNow } from "./lib/useNow.ts";
@@ -23,7 +23,6 @@ import styles from "./App.module.css";
 
 const initialState = () => new URLSearchParams(location.search).get("state") ?? "normal";
 
-const failed = (what: string, err: Error | null) => (err ? `Couldn't load ${what}: ${err.message}` : `Loading ${what}…`);
 
 export default function App() {
   const [theme, setTheme] = useTheme();
@@ -51,8 +50,6 @@ export default function App() {
     history.replaceState(null, "", url);
   };
 
-  const signals = live.data?.signals?.signals ?? [];
-  const c = calibration.data;
   return (
     <>
       <LiquidMetal light={theme === "light"} />
@@ -83,23 +80,11 @@ export default function App() {
           title="Are the probabilities honest?"
           lede="If the model says 70%, it should happen about 7 times in 10. Dots near the diagonal mean the probabilities can be trusted."
         >
-          <Panel>
-            <Placeholder milestone={4} what="Calibration chart and interval coverage.">
-              {c
-                ? `${c.forecasts.toLocaleString("en-US")} forecasts over ${c.events.toLocaleString("en-US")} hours in ${c.bins.length} bins. The 50% range held ${c.coverage50 === null ? "n/a" : percent(c.coverage50 * 100)}, the 90% range ${c.coverage90 === null ? "n/a" : percent(c.coverage90 * 100)}.`
-                : failed("calibration.json", calibration.error)}
-            </Placeholder>
-          </Panel>
+          <CalibrationSection calibration={calibration.data} error={calibration.error} now={now} />
         </Section>
 
         <Section number={4} title="Recent settled signals" lede="A signal appears only after its hour settles.">
-          <Panel>
-            <Placeholder milestone={4} height={180} what="The signal log.">
-              {live.data
-                ? `${signals.length} settled signals in the last 24 hours, ${signals.filter((s) => s.won).length} won.${signals.length && signals.every((s) => s.level === undefined) ? " Strike levels and settlement values withheld." : ""}`
-                : failed("signals", live.error)}
-            </Placeholder>
-          </Panel>
+          <SignalTable signals={live.data?.signals?.signals} loading={!live.data} error={live.error} now={now} />
         </Section>
 
         <Section number={5} title="How it works">

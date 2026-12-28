@@ -36,6 +36,8 @@ Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run 
 | `src/index.css` | Both themes. Components use only its role colors (`--accent-text`, `--chart-price`, ...), so a theme is changed in one place. |
 | `src/components/background/` | The liquid-metal WebGL background. Its look is set by the constants at the top of `shader.ts`. |
 | `src/components/market/` | The price chart. `layout.ts` sets the shared scales; `PriceChart.tsx` stacks the layers (fan, dots, level line, price, signals); `level.ts` sets the slider's range; `describe.ts` words each signal. |
+| `src/components/calibration/` | "Are the probabilities honest?": the calibration chart (`CalibrationChart.tsx`) and how often the fan's ranges held. |
+| `src/components/signals/` | The signal log: a table on wide screens, cards on phones. |
 | `src/components/portfolio/` | The record. `pnl.ts` builds the running total and finds the largest fall to shade; `PnlChart.tsx` draws it; `StatRow.tsx` shows the report's four numbers. |
 | `src/components/shared/` | Parts every section uses: glass panel, numbered section, chart frame, shared chart styles and tooltip (`Chart.module.css`, `ChartTip.tsx`), the pressed-button row (`Segmented.tsx`), "Show the numbers" (`Numbers.tsx`), placeholder. |
 | `src/components/` | Other page parts: `layout/`, `dev/`. |

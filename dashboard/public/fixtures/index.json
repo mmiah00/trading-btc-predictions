@@ -58,5 +58,11 @@
     "label": "Record update late",
     "now": "2026-12-27T15:41:30Z",
     "note": "The hourly portfolio update is 3 hours late."
+  },
+  {
+    "name": "fresh-start",
+    "label": "Just launched",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "No settled forecasts, trades or signals yet: every empty state at once."
   }
 ]
