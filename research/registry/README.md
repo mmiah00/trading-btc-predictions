@@ -18,6 +18,7 @@ No test has used data after 2026-11-01 (checked 2026-12-27: every saved forecast
 | Confirmation | 2026-11-01 to 2026-11-30 | One confirmation run for a test that passed on its registered period. After five uses it is retired, and a new confirmation stretch is taken from data recorded later, never from the go-live stretch |
 | Go-live | 2026-12-01 onward | Only for go-live decisions: Decision 54 and starting Phase 4. Never for confirming a single input or strategy |
 | E7-S | Recorded 2027-01-11 to 2027-01-17 | E7-S's own held-out week (`e7s/functions.R`) |
+| E9-M | Its own live quotes and fills, from its live start | A prospective sample collected after registration, used only by E9-M. It spends none of the stretches above and doesn't count toward Decision 54 (plan Decision 80) |
 
 Every use is a row in `holdout.csv` (date, test, stretch, period, result), written when the run happens, pass or fail. Fitting the model that paper trading uses on all data (`model/fit.R`) is not a test, but it means a go-live check must refit without the go-live stretch.
 
@@ -32,6 +33,7 @@ Every use is a row in `holdout.csv` (date, test, stretch, period, result), writt
 | `probation` | Under review after weak recent results |
 | `rejected` | Failed its test, or another version was better |
 | `retired` | Turned off after being active; the record stays |
+| `frozen` | Not to be tested under the current plan (the E7-L rows, plan Decision 81); a later round needs a new row and counts as another variant |
 
 The four `active` rows are the core of the model that paper trading uses. Under the plan's gates (Section 10.1), nothing reaches `active` for real money until the Phase 2 simulator shows it pays after costs.
 

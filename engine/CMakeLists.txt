@@ -30,6 +30,23 @@ add_library(engine_net STATIC src/signer.cpp src/rest.cpp)
 target_include_directories(engine_net PUBLIC src)
 target_link_libraries(engine_net PUBLIC Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 
+# The model's inputs, compiled from the dashboard publisher's own files so both price with the same code (plan
+# Decision 84): following the recorder's files, the relayed index and prints, and R's forecast carried forward each
+# second. The engine links this code; it never reads anything from the publisher.
+find_library(ZSTD_LIB NAMES libzstd.a REQUIRED)
+set(PUBLISHER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../publisher/live/src)
+add_library(model_inputs STATIC ${PUBLISHER_SRC}/tail.cpp ${PUBLISHER_SRC}/market.cpp ${PUBLISHER_SRC}/forecast.cpp)
+target_include_directories(model_inputs PUBLIC ${PUBLISHER_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/../pricing_core/include)
+target_link_libraries(model_inputs PUBLIC ${SIMDJSON_LIB} ${ZSTD_LIB})
+
+# Fair value for every strike, Kalshi's books, and the model tape.
+add_library(engine_pricing STATIC src/kalshi_book.cpp src/pricer.cpp src/tape.cpp src/params_log.cpp)
+target_include_directories(engine_pricing PUBLIC src)
+target_link_libraries(engine_pricing PUBLIC engine_core model_inputs)
+
+add_executable(kalshi_engine src/engine_main.cpp)
+target_link_libraries(kalshi_engine PRIVATE engine_pricing)
+
 add_executable(kalshi_demo src/kalshi_demo.cpp)
 target_link_libraries(kalshi_demo PRIVATE engine_core engine_net)
 get_filename_component(ENGINE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data/engine" ABSOLUTE)   # git-ignored
@@ -38,5 +55,9 @@ target_compile_definitions(kalshi_demo PRIVATE ENGINE_DATA_DIR="${ENGINE_DATA_DI
 add_executable(engine_tests tests/test_engine.cpp)
 target_link_libraries(engine_tests PRIVATE engine_core engine_net)
 
+add_executable(pricing_tests tests/test_pricing.cpp)
+target_link_libraries(pricing_tests PRIVATE engine_pricing)
+
 enable_testing()
 add_test(NAME engine_tests COMMAND engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/../research/calendar/releases.csv)
+add_test(NAME pricing_tests COMMAND pricing_tests)

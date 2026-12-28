@@ -2,6 +2,8 @@
 
 Will place and track orders on Kalshi, first on the demo exchange and later with real money. Only the demo exchange's address is in the code, so nothing here can trade real money.
 
+It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part holds no key and sends no orders.
+
 ## Build and test
 
 Needs `cmake libboost-dev libssl-dev libsimdjson-dev`, the same as the recorder.
@@ -9,6 +11,7 @@ Needs `cmake libboost-dev libssl-dev libsimdjson-dev`, the same as the recorder.
 ```bash
 cmake -S . -B build && cmake --build build
 ./build/engine_tests ../research/calendar/releases.csv
+./build/pricing_tests
 cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 ```
 
@@ -25,6 +28,10 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `ledger` | Writes every step to a journal on disk before acting on it, and rebuilds the orders from it after a restart. A line cut short by a crash is skipped; it was never acted on. |
 | `signer` | Signs each request with the API key (Ed25519 or RSA), as the recorder does. Refuses a private key that other users on the computer can read. |
 | `rest` | HTTPS requests to Kalshi over kept-alive connections. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. |
+| `kalshi_book` | Rebuilds Kalshi's order book for each strike from the recorded snapshots and changes, and keeps the list of strikes for each hour. A book stops being trusted after a lost message or an impossible change, until the next snapshot. |
+| `pricer` | Each second, p₁ for every strike of the event settling next: the chance the settlement average ends above it, from the model's forecast and the relayed index alone, never Kalshi's prices. Uses the same formula as the dashboard publisher (whose `tail`, `market` and `forecast` files it builds on). Says why it can't price (no index, a stale forecast, no strikes) and when it shouldn't trade (final minute, release hour). |
+| `tape` | Writes one line per second to the model tape: the inputs, their ages, the forecast used, and p₁ beside Kalshi's bid and ask for each strike that matters. Same file format as the recorder: one zstd file per UTC hour, `.part` while open. |
+| `params_log` | Reads `forecast_log.csv`, so a replay uses the forecast that was current at each moment. |
 
 Taking orders are immediate-or-cancel. Resting orders are post-only, have an expiry time, and are canceled if Kalshi pauses trading.
 
@@ -47,6 +54,25 @@ Every order passes the risk checks and is written to the journal before it is se
 
 Kalshi charges a direct member's fee rounded up to $0.0001 on each fill (`money::taker_fee_e4`), not to the cent. The risk limits use the cent-rounded fee (`taker_fee_cents`), which is never smaller.
 
+## Pricing and the model tape
+
+`build/kalshi_engine` runs the pricing each second and writes the tape (plan Decisions 21 and 84). It reads the recorder's files and the model's `forecast.json`, as the dashboard publisher does.
+
+```bash
+./build/kalshi_engine                    # live: ~/engine/data/engine_tape/<date>/engine_tape_<hour>.jsonl.zst
+./build/kalshi_engine --replay 2026-12-28T20:00:00Z --seconds 3600 \
+    --data DIR --params-log forecast_log.csv --print     # a recorded hour, as fast as it can, tape on stdout
+```
+
+Options: `--data` (the recorder's files, default `~/recorder/data/raw`), `--params` (default `~/paper/data/publisher/forecast.json`, reread when it changes), `--params-log` (for replays), `--tape` (default `~/engine/data`). A replay sees at each second only what had been received by then, so it gives the same tape the live engine would have written.
+
+The tape is about 0.5 MB per hour compressed (about 5 MB as text), around 12 strikes a second.
+
+Two things to know:
+
+- **Live inputs can be about 5 seconds late.** The recorder flushes its files every 5 seconds. The tape records each input's age. Live quoting will need the engine's own WebSocket connection, which comes with the private feeds.
+- **The recorder's book files skip sequence numbers.** Kalshi numbers its acknowledgments in the same sequence as book messages, and the recorder writes those only to `recorder_events`. So when reading files, a jump in the numbers is not a lost message; the engine uses the recorder's own `gap` events instead.
+
 ## Still to build
 
-The private WebSocket feeds for fills and order updates, matching our records against Kalshi's at start-up, order groups, the main loop, and the rest of the demo tests in `docs/TRADING-MECHANISM.md` Section 11.
+The private WebSocket feeds for fills and order updates (and the engine's own book feed, so quotes aren't 5 seconds late), matching our records against Kalshi's at start-up, order groups, quoting (E9-M), and the rest of the demo tests in `docs/TRADING-MECHANISM.md` Section 11.

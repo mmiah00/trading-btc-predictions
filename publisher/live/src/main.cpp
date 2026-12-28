@@ -91,9 +91,7 @@ public:
         if ((everything || due(last_signals_, now_ms, 60'000)) && signals_) out.push_back(*signals_), last_signals_ = now_ms;
         if (auto center = market_.center(now_ns, kCenterMaxAgeNs)) {
             // Without a fresh index there is no forecast at all, so the page says "Delayed".
-            const int64_t settles = next_settlement(now_ms);
-            const auto prints = now_ms >= settles - 60'000 ? market_.prints(settles - 60'000, std::min(now_ms, settles - 1000)) : std::pair{0.0, 0};
-            last_forecast_ = make_forecast(params_ ? &*params_ : nullptr, *center, now_ms, prints);
+            last_forecast_ = make_forecast(params_ ? &*params_ : nullptr, *center, now_ms, market_.window_prints(now_ms));
             out.push_back(forecast_message(last_forecast_));
         } else {
             last_forecast_ = {};

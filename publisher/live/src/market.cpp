@@ -1,4 +1,5 @@
 #include "market.hpp"
+#include "forecast.hpp"
 #include <simdjson.h>
 #include <algorithm>
 #include <charconv>
@@ -160,6 +161,12 @@ std::pair<double, int> Market::prints(int64_t first_ms, int64_t last_ms) const {
         ++n;
     }
     return {sum, n};
+}
+
+std::pair<double, int> Market::window_prints(int64_t now_ms) const {
+    const int64_t settles = next_settlement(now_ms);
+    if (now_ms < settles - 60'000) return {0.0, 0};
+    return prints(settles - 60'000, std::min(now_ms, settles - 1000));
 }
 
 std::vector<std::pair<int64_t, double>> Market::history(int64_t now_ms) const {

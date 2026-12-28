@@ -41,6 +41,27 @@ struct Forecast {
 
 constexpr int64_t kParamsFreshMs = 11 * 60'000;  // two runs missed and it stops
 
+// Whether `p` can be used at `now_ms`: made by then and recent. Params made for the previous hour still carry their
+// variance per second into the first minute of the next, until R's first run for it.
+bool params_usable(const Params* p, int64_t now_ms);
+
+// The settlement distribution at `now_ms` (any millisecond) around `center`, from usable params; nullopt otherwise.
+// The page's forecast and the engine's strike probabilities both come from it. P(settlement > K) is
+// pricing::shape_cdf((mean - K) / width, nu), as paper trading prices strikes (research/model/functions.R, decide()).
+struct Distribution {
+    int64_t settles_ms = 0;
+    double tau_s = 0;      // seconds to the settlement
+    double var_per_s = 0;  // R's variance carried forward: constant per second, exactly R's at R's moment
+    double mean = 0, sd = 0;  // the pricing core's settlement average, before the width correction
+    double width = 0;      // sd x scale: what the shape is applied to
+    double nu = 5;
+};
+std::optional<Distribution> distribution(const Params* p, double center, int64_t now_ms, std::pair<double, int> prints);
+
+// The forecast's state at `now_ms`: "off" without usable params, "settling" in the final minute, "halted" in an hour
+// with a scheduled release (paper trading skips it), otherwise "ok".
+std::string forecast_status(const Params* p, int64_t now_ms);
+
 // The forecast at `now_ms` (a whole second) around `center`. `prints` are the sum and count of the settlement
 // window's prints received so far. Without fresh params the forecast is "off", with no quantiles.
 Forecast make_forecast(const Params* p, double center, int64_t now_ms, std::pair<double, int> prints);

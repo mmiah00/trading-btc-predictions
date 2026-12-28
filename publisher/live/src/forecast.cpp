@@ -60,27 +60,47 @@ double unit_variance(double tau) {
 double round_cents(double x) { return std::round(x * 100) / 100; }
 }  // namespace
 
+bool params_usable(const Params* p, int64_t now_ms) {
+    return p && p->made_ms <= now_ms && now_ms - p->made_ms <= kParamsFreshMs && p->close_ms <= next_settlement(now_ms);
+}
+
+std::optional<Distribution> distribution(const Params* p, double center, int64_t now_ms, std::pair<double, int> prints) {
+    if (!params_usable(p, now_ms) || !(center > 0) || !std::isfinite(center)) return std::nullopt;
+    Distribution d;
+    d.settles_ms = next_settlement(now_ms);
+    d.tau_s = double(d.settles_ms - now_ms) / 1000;
+    d.var_per_s = p->variance / unit_variance(p->tau_s);  // per second, so the pricing core gives R's variance at R's moment
+    // The settlement window's prints published by now; any that haven't arrived are filled in with the center.
+    pricing::Window w;
+    const int published = w.prints - pricing::prints_left(d.tau_s, w);
+    auto [sum, n] = prints;
+    if (n > published || n < 0 || (n > 0 && !(sum > 0))) sum = 0, n = 0;  // a clock disagreement; don't trust them
+    const auto s = pricing::settlement(center, d.tau_s, {&d.var_per_s, 1}, sum, n, 0.0, w);
+    d.mean = s.mean;
+    d.sd = s.sd;
+    d.width = s.sd * p->scale;
+    d.nu = p->nu;
+    return d;
+}
+
+std::string forecast_status(const Params* p, int64_t now_ms) {
+    if (!params_usable(p, now_ms)) return "off";
+    const int64_t settles = next_settlement(now_ms);
+    if (settles - now_ms <= 60'000) return "settling";
+    if (p->status == "release" && p->close_ms == settles) return "halted";  // paper trading skips this hour
+    return "ok";
+}
+
 Forecast make_forecast(const Params* p, double center, int64_t now_ms, std::pair<double, int> prints) {
     Forecast f;
     f.now_ms = now_ms;
     f.settles_ms = next_settlement(now_ms);
     f.spot = round_cents(center);
-    const double tau = double(f.settles_ms - now_ms) / 1000;
-    // Usable: made by now and recent. One made for the previous hour still carries its variance per second into the
-    // first minute of the next, until R's first run for it.
-    const bool usable = p && p->made_ms <= now_ms && now_ms - p->made_ms <= kParamsFreshMs && p->close_ms <= f.settles_ms;
-    if (!usable) return f;  // "off": the model has no forecast now
+    const auto d = distribution(p, center, now_ms, prints);
+    if (!d) return f;  // "off": the model has no forecast now
     f.version = p->version;
-
-    const double v = p->variance / unit_variance(p->tau_s);  // per second, so the pricing core gives R's variance at R's moment
-    // The settlement window's prints published by now; any that haven't arrived are filled in with the center.
-    pricing::Window w;
-    const int published = w.prints - pricing::prints_left(tau, w);
-    auto [sum, n] = prints;
-    if (n > published || n < 0 || (n > 0 && !(sum > 0))) sum = 0, n = 0;  // a clock disagreement; don't trust them
-    const auto s = pricing::settlement(center, tau, {&v, 1}, sum, n, 0.0, w);
-    const double width = s.sd * p->scale;
-    for (double z : p->z) f.quantiles.push_back(round_cents(s.mean + width * z));
+    const double v = d->var_per_s, width = d->width;
+    for (double z : p->z) f.quantiles.push_back(round_cents(d->mean + width * z));
 
     // The fan: the index each minute from now (no averaging), then the settlement itself.
     auto band = [&](int64_t at, double mean, double sd) {
@@ -90,10 +110,7 @@ Forecast make_forecast(const Params* p, double center, int64_t now_ms, std::pair
     };
     for (int64_t t = now_ms; t < f.settles_ms; t += 60'000)
         f.fan.push_back(band(t, center, center * std::sqrt(v * double(t - now_ms) / 1000) * p->scale));
-    f.fan.push_back(band(f.settles_ms, s.mean, width));
-
-    if (tau <= 60) f.engine = "settling";
-    else if (p->status == "release" && p->close_ms == f.settles_ms) f.engine = "halted";  // paper trading skips this hour
-    else f.engine = "ok";
+    f.fan.push_back(band(f.settles_ms, d->mean, width));
+    f.engine = forecast_status(p, now_ms);
     return f;
 }

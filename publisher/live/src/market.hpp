@@ -34,6 +34,10 @@ public:
     // Index prints stamped from `first_ms` to `last_ms`, both whole seconds: their sum and count.
     std::pair<double, int> prints(int64_t first_ms, int64_t last_ms) const;
 
+    // The settlement window's prints received by `now_ms`, for the next settlement: those stamped T-60 to T-1
+    // (pricing_core/README.md), as far as now. {0, 0} before the window opens.
+    std::pair<double, int> window_prints(int64_t now_ms) const;
+
     // One point every 5 minutes over the 24 hours before `now_ms`: the first print at or after each step.
     std::vector<std::pair<int64_t, double>> history(int64_t now_ms) const;
 
