@@ -223,7 +223,9 @@ The model's shape is symmetric: a move of 2 widths up is as likely as one down. 
 
 It matters for E9 too. If BTC's big upside moves really are rarer, the market's low prices on upside strikes are partly right, and our symmetric shape overprices them. The script also prints how often settlements landed more than 1, 1.5 and 2 widths up or down, against what each shape says.
 
-November is kept for one confirmation run (`--final`, after `research/volatility/e5.R --final`), only if the test passes. Log it in `registry/holdout.csv`.
+**Result (December 27, 2026): rejected.** On 16,051 hours the gain was −0.0000 (−0.0001 to +0.0001), and the fitted g was 0.97 to 1.00. Settlements went beyond 2 widths 2.3% of the time in each direction. BTC's hourly moves are not measurably lopsided, so the shape stays symmetric, and an upside longshot bias in E9 would be about how Kalshi prices those strikes rather than about BTC.
+
+November was not used; it would only have been used for a confirmation run after a pass (`--final`, after `research/volatility/e5.R --final`).
 
 Tests: `Rscript research/shape/tests/test_shape.R`
 
