@@ -25,7 +25,10 @@
     "preview:token": "node --env-file-if-exists=.preview.env scripts/preview/token.ts",
     "preview:reports": "node --env-file=.preview.env scripts/live/reports.ts --remote",
     "preview:publish": "node --env-file=.preview.env scripts/live/publish.ts",
-    "preview:check": "node --env-file=.preview.env scripts/preview/check.ts"
+    "preview:check": "node --env-file=.preview.env scripts/preview/check.ts",
+    "preview:status": "node --env-file=.preview.env scripts/preview/status.ts",
+    "preview:audit": "node --env-file=.preview.env scripts/preview/audit.ts",
+    "preview:alerts": "node --env-file=.preview.env scripts/preview/alerts.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist-mono": "^6.0.1",

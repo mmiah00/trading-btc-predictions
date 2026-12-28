@@ -1,5 +1,6 @@
 import type { Calibration } from "../../data/schema.ts";
 import { ago, dayET, percent, timeET } from "../../lib/format.ts";
+import { CALIBRATION_LATE_MS } from "../../lib/freshness.ts";
 import { ChartFrame } from "../shared/ChartFrame.tsx";
 import { Numbers } from "../shared/Numbers.tsx";
 import { Panel } from "../shared/Panel.tsx";
@@ -7,8 +8,6 @@ import { describeBin, dotRadius, pct } from "./bins.ts";
 import { CalibrationChart } from "./CalibrationChart.tsx";
 import styles from "./Calibration.module.css";
 
-// Rebuilt once a day after the New York day ends; past this age a run was missed.
-const LATE_MS = 30 * 3_600_000;
 const square = (w: number) => Math.round(Math.min(460, Math.max(280, w)));
 
 // How often the fan's two ranges held, against what they promise.
@@ -44,7 +43,7 @@ export function CalibrationSection({ calibration: c, error, now }: { calibration
     );
 
   const age = now - Date.parse(c.generatedAt);
-  const late = age > LATE_MS;
+  const late = age > CALIBRATION_LATE_MS;
   const maxN = Math.max(1, ...c.bins.map((b) => b.n));
   const small = Math.min(...c.bins.map((b) => b.n)), big = maxN;
 

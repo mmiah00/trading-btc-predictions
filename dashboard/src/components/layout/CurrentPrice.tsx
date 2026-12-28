@@ -1,9 +1,8 @@
 import type { Tick } from "../../data/schema.ts";
 import { ago, money, percent } from "../../lib/format.ts";
+import { PRICE_DELAYED_MS } from "../../lib/freshness.ts";
 import { Panel } from "../shared/Panel.tsx";
 import styles from "./Readout.module.css";
-
-const DELAYED_MS = 60_000;
 
 // The middle of three exchanges' prices (Kraken, Gemini, Bitstamp). It is not
 // the settlement index the model targets, so it can differ slightly from the
@@ -17,7 +16,7 @@ export function CurrentPrice({ tick, now, sample }: { tick?: Tick; now: number; 
       </Panel>
     );
   const age = now - Date.parse(tick.at);
-  const delayed = age > DELAYED_MS;
+  const delayed = age > PRICE_DELAYED_MS;
   const change = tick.change24hPct;
   return (
     <Panel className={styles.readout} data-stale={delayed}>

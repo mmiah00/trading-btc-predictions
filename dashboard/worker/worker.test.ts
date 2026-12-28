@@ -150,6 +150,15 @@ describe("relaying", () => {
     [v, p].forEach((s) => s.close());
   });
 
+  it("refuses a message stamped ahead of the relay's clock (the settled-before rules rely on it)", async () => {
+    const v = await viewer();
+    const p = await publisher();
+    p.send(forecastAt(new Date(Date.now() + 5 * 60_000).toISOString()));
+    expect(JSON.parse(await p.next())).toMatchObject({ type: "rejected", reason: expect.stringMatching(/ahead of the relay's clock/) });
+    await v.quiet();
+    [v, p].forEach((s) => s.close());
+  });
+
   it("ignores anything a visitor sends", async () => {
     const [a, b] = [await viewer(), await viewer()];
     a.send(forecastAt("2026-12-27T15:41:30Z"));
@@ -250,6 +259,9 @@ describe("report files", () => {
     const wrongKind = await put(good, TOKEN, "portfolio.json"); // a calibration file is not a portfolio
     expect(wrongKind.status).toBe(400);
     expect((await put(good, TOKEN, "secret.json")).status).toBe(404);
+    const ahead = await put(JSON.stringify({ ...JSON.parse(good), generatedAt: new Date(Date.now() + 3_600_000).toISOString() }));
+    expect(ahead.status).toBe(400);
+    expect(await ahead.text()).toMatch(/ahead of the relay's clock/);
     expect((await server.fetch("/reports/calibration.json")).status).toBe(404); // nothing bad was saved
 
     const saved = await put(good);
@@ -257,6 +269,32 @@ describe("report files", () => {
     const res = await server.fetch("/reports/calibration.json");
     expect(res.headers.get("content-type")).toMatch(/application\/json/);
     expect(await res.text()).toBe(good); // exactly as sent
+  });
+});
+
+describe("the watch", () => {
+  const status = (token?: string) => server.fetch("/status", token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+  type Status = { publisherConnected: boolean; forecast: string; watchingSince: string; incidents: { kind: string; cause?: string }[] };
+
+  it("shows its record only with the publish token, and never from a cache", async () => {
+    expect((await status()).status).toBe(403);
+    expect((await status("wrong-token-0123456789abcdef0123456789")).status).toBe(403);
+    const res = await status(TOKEN);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toMatchObject({ watchingSince: expect.any(String), alert: { ok: expect.any(Boolean) } });
+  });
+
+  it("sees the publisher, its forecasts, and anything refused", async () => {
+    const p = await publisher();
+    p.send(forecastAt(new Date(Date.now() - 1000).toISOString()));
+    p.send("junk");
+    expect(JSON.parse(await p.next())).toMatchObject({ type: "rejected" });
+    const body = (await (await status(TOKEN)).json()) as Status;
+    expect(body.publisherConnected).toBe(true);
+    expect(body.forecast).toBe("ok");
+    expect(body.incidents.some((i) => i.kind === "refused" && /not valid JSON/.test(i.cause ?? ""))).toBe(true);
+    p.close();
   });
 });
 

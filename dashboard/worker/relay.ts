@@ -7,6 +7,9 @@ import { Envelope } from "../src/data/schema.ts";
 
 export const MAX_MESSAGE_BYTES = 512 * 1024; // the 24-hour history is about 10 KB
 export const MAX_TICKS = 30; // recent ticks kept for new visitors (about 5 minutes)
+// A message stamped later than this past the relay's own clock is refused: the
+// "settled before generatedAt" rules rely on the publisher's clock being right.
+export const MAX_AHEAD_MS = 60_000;
 
 export type Kind = Envelope["type"];
 export type Accepted = { ok: true; type: Kind; text: string; message: Envelope };
@@ -20,7 +23,7 @@ export function redact(m: Envelope, showKalshi: boolean): Envelope {
   return { ...m, data: { ...m.data, signals } };
 }
 
-export function accept(raw: string | ArrayBuffer, showKalshi: boolean): Accepted | Rejected {
+export function accept(raw: string | ArrayBuffer, showKalshi: boolean, now = Date.now()): Accepted | Rejected {
   if (typeof raw !== "string") return { ok: false, reason: "send text messages, not binary" };
   if (raw.length > MAX_MESSAGE_BYTES) return { ok: false, reason: `message is over ${MAX_MESSAGE_BYTES} bytes` };
   let json: unknown;
@@ -31,8 +34,17 @@ export function accept(raw: string | ArrayBuffer, showKalshi: boolean): Accepted
   }
   const parsed = Envelope.safeParse(json);
   if (!parsed.success) return { ok: false, reason: contractError(parsed.error) };
+  const ahead = aheadOfClock(parsed.data.type === "tick" ? parsed.data.data.at : parsed.data.data.generatedAt, now);
+  if (ahead) return { ok: false, reason: ahead };
   const message = redact(parsed.data, showKalshi);
   return { ok: true, type: message.type, text: JSON.stringify(message), message };
+}
+
+// Why a time can't be accepted, if it is ahead of the relay's clock.
+export function aheadOfClock(at: string, now: number): string | undefined {
+  const ahead = Date.parse(at) - now;
+  if (ahead > MAX_AHEAD_MS) return `stamped ${Math.round(ahead / 1000)} s ahead of the relay's clock: check the publisher's clock`;
+  return undefined;
 }
 
 // Milliseconds kept: the page measures clock offsets with it.

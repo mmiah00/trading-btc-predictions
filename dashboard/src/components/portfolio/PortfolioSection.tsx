@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { dayOpen, nyDate, type Portfolio } from "../../data/schema.ts";
 import { ago, dateLabel, dayET, money, timeET } from "../../lib/format.ts";
+import { PORTFOLIO_LATE_MS } from "../../lib/freshness.ts";
 import { ChartFrame } from "../shared/ChartFrame.tsx";
 import { Numbers } from "../shared/Numbers.tsx";
 import { Panel } from "../shared/Panel.tsx";
@@ -11,10 +12,6 @@ import { StatRow } from "./StatRow.tsx";
 import styles from "./Portfolio.module.css";
 
 type Which = "live" | "paper";
-
-// The record is rebuilt a few minutes after every hourly settlement; past this
-// age an update has been missed, and the page says so.
-const LATE_MS = 90 * 60_000;
 
 const BOOKS = [
   { value: "live", label: "Live trading" },
@@ -48,7 +45,7 @@ export function PortfolioSection({ portfolio, error, now }: { portfolio?: Portfo
   const through = portfolio.settledThrough;
   const settlement = nyDate(through) === nyDate(new Date(now).toISOString()) ? timeET(through) : `${dayET(through)}, ${timeET(through)}`;
   const age = now - Date.parse(portfolio.generatedAt);
-  const late = age > LATE_MS;
+  const late = age > PORTFOLIO_LATE_MS;
   const empty = book.summary.events === 0;
   const first = points[1], last = points.at(-1);
   const span = first && last ? `${dateLabel(first.t)} to ${dateLabel(last.t)}${last.open ? " (so far)" : ""}` : "";

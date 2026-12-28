@@ -10,7 +10,7 @@
   "assets": {
     "directory": "./dist",
     // These go to the relay; everything else is a file of the built page.
-    "run_worker_first": ["/live", "/publish", "/reports/*"]
+    "run_worker_first": ["/live", "/publish", "/reports/*", "/status"]
   },
   // Only the workers.dev address, which Cloudflare Access protects. Per-version
   // preview addresses are off, so there's no second way in.

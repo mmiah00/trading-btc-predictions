@@ -58,7 +58,19 @@ The site online, behind a login only you can pass (milestone 6). One Cloudflare 
 - **Sample data:** run `npm run preview:reports` once to upload sample reports, and `npm run preview:publish` while the page is open. When you stop it with Ctrl-C, the page says "Delayed".
   - Use these only while the real publishers aren't running, or they replace real data with made-up data until the next real update.
 
-**To update the site:** run `npm run deploy` again.
+**To keep watch (milestone 8):** the relay keeps a record of every moment a visitor would have seen a problem. It covers:
+- no forecast ("Delayed"), or the forecast off;
+- no price;
+- the 24-hour line stopping;
+- a late report;
+- anything refused for failing the contract.
+
+It explains the expected problems itself (release hours, Kalshi's Thursday maintenance, a restart), keeps the record for 30 days, and checks in with healthchecks.io.
+- `npm run preview:status` shows the record: what is happening now, and every problem in the last two weeks with its times.
+- `npm run preview:audit` watches as a visitor for 10 minutes (`-- --minutes 60` for longer) and checks that nothing restricted arrives: every message passes the contract, Kalshi's fields are withheld, and no signal comes before its hour settled.
+- **Alerts:** on healthchecks.io, add a check called "where-btc preview" (period 5 minutes, grace 10 minutes), put its ping URL in `.preview.env` as `WATCH_PING_URL`, and run `npm run preview:alerts`. You'll get an email when visitors would have seen an unexplained problem for 3 minutes, or when a message is refused. If the check-ins stop, healthchecks.io emails you too. It runs on Cloudflare, so it still works if the server goes down.
+
+**To update the site:** run `npm run deploy` again. Wait a minute before uploading reports or running `../publisher/deploy/deploy.sh`.
 
 `.preview.env` holds the preview's secrets. Git ignores it; don't share it.
 
@@ -75,6 +87,7 @@ The site online, behind a login only you can pass (milestone 6). One Cloudflare 
 | `npm run build:live` | The live build in `dist/`, the folder Cloudflare serves (`npm run build` makes the sample build in `dist-sample/`) |
 | `npm run deploy` | Live build, then upload to Cloudflare |
 | `npm run preview:token`, `preview:reports`, `preview:publish`, `preview:check` | The private preview: see above |
+| `npm run preview:status`, `preview:audit`, `preview:alerts` | Keeping watch on the preview: see above |
 | `npm test` | Tests only |
 | `npm run fixtures` | Regenerates the sample data in `public/fixtures/` after editing `scripts/fixtures.ts` |
 | `npm run schema` | Re-exports the report files' JSON Schema to `../publisher/reports/schema/` for R |
@@ -88,9 +101,9 @@ The site online, behind a login only you can pass (milestone 6). One Cloudflare 
 | `src/data/feed.ts`, `useLiveFeed.ts` | The live connection: reconnects with growing waits, spots dead connections with a ping, corrects a visitor's wrong clock. |
 | `src/data/useReport.ts`, `useSample.ts` | Load the report files (portfolio every 3 minutes, calibration hourly) and the sample states. |
 | `src/App.tsx`, `src/Page.tsx` | `App` picks the source (sample files, or the live relay when built with `VITE_FEED=live`); `Page` draws the page from it. |
-| `worker/` | The relay (`index.ts`, configured in `wrangler.jsonc`): checks every publisher message against the contract, passes it to every visitor, keeps the last state through restarts, serves the report files and saves new ones from the R reports (`PUT`, with the publish token). `relay.ts` holds the checks. |
+| `worker/` | The relay (`index.ts`, configured in `wrangler.jsonc`): checks every publisher message against the contract, passes it to every visitor, keeps the last state through restarts, serves the report files and saves new ones from the R reports (`PUT`, with the publish token). `relay.ts` holds the checks; `watch.ts` keeps the record behind `/status` and the alert. |
 | `scripts/live/` | `npm run live`: the stand-in publisher (`sim.ts`, `publish.ts`), sample reports (`reports.ts`) and the launcher (`run.ts`). |
-| `scripts/preview/` | The private preview's publish token (`token.ts`) and login check (`check.ts`). |
+| `scripts/preview/` | The private preview's publish token (`token.ts`), login check (`check.ts`), record (`status.ts`), leak audit (`audit.ts`) and alert setting (`alerts.ts`). |
 | `scripts/check-publisher.ts` | Checks the real publishers' output against the contract: `node scripts/check-publisher.ts messages FILE` (one message per line), or `portfolio`, `calibration`, `signals`. |
 | `public/_headers` | The page's security headers on Cloudflare. Its policy names the one inline script by hash; a test says when to update it. |
 | `e2e/` | Browser tests: every sample state at two widths, themes, keyboard, and the live site as Cloudflare serves it. |

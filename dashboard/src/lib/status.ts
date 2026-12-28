@@ -1,10 +1,11 @@
 // What the page is allowed to claim about the forecast.
 import type { Forecast } from "../data/schema.ts";
 import { ago } from "./format.ts";
+import { FORECAST_STALE_MS } from "./freshness.ts";
 
 export type Status = "live" | "stale" | "halted" | "off" | "settling" | "waiting";
 
-export const STALE_AFTER_MS = 5_000;
+export const STALE_AFTER_MS = FORECAST_STALE_MS;
 
 export function deriveStatus(f: Forecast | undefined, now: number, connected = true): Status {
   if (!f) return connected ? "waiting" : "stale";

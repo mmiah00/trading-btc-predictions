@@ -408,7 +408,7 @@ Fixtures to create: normal, stale, halted, settling, no trades, long losing stre
 
 Start with 1, then 3. The chart is the hardest part and will test whether the data contract is right.
 
-**Progress (December 28, 2026):** milestones 1 to 7 are done. The private preview is online behind its login and shows real data: the live forecast, the exchanges' price and the paper record, from the publishers on the server. Next is milestone 8, two weeks of private running on real data.
+**Progress (December 28, 2026):** milestones 1 to 7 are done, and 8 has begun. The private preview is online behind its login and shows real data: the live forecast, the exchanges' price and the paper record, from the publishers on the server. Milestone 8 runs two weeks, with the relay keeping a record of anything a visitor would have noticed and alerting on it.
 
 - **Worker, live hook, status states (5):**
   - **Relay:** checks every message against the contract and passes it to every visitor, keeps the last state through restarts, and serves the two report files.
@@ -458,6 +458,25 @@ Start with 1, then 3. The chart is the hardest part and will test whether the da
       - a viewer received everything;
       - R's upload was saved and served back unchanged, and a bad file and a wrong token were refused;
       - with the relay stopped and restarted, the publisher tried again after 1, 2, 4 and 8 seconds, then reconnected and sent the full state.
+- **Private run on real data (8), started December 28:** two weeks on the private preview. Done when nothing restricted has reached a visitor, and every problem a visitor would have seen is explained.
+  - **The watch (`worker/watch.ts`):** the relay records each moment a visitor would have seen a problem, using the page's own limits (`src/lib/freshness.ts`):
+    - no forecast for 5 seconds ("Delayed"), or the forecast off;
+    - no price for 60 seconds;
+    - the 24-hour line not updated for 15 minutes;
+    - the paper record over 90 minutes old ("Update late"), or stuck at an hour more than 3 hours ago (a settlement value missing from Kalshi);
+    - the calibration over 30 hours old;
+    - any message or file refused for failing the contract.
+    
+    It explains the expected problems itself: release hours, Kalshi's Thursday maintenance, and short gaps just after a restart. It keeps 30 days, survives restarts, and is shown by `npm run preview:status` (`/status`, which needs the publish token, so it stays private after launch).
+  - **Alerts:** the relay checks in with healthchecks.io every 5 minutes and reports any unexplained problem that has lasted 3 minutes, and any refusal. It runs on Cloudflare, so a dead server is noticed too, and healthchecks.io emails if the check-ins stop. Set up with `npm run preview:alerts`.
+  - **Leaks:** `npm run preview:audit` watches as a visitor through the login. It checks that every message and file passes the contract (which refuses any field it doesn't name), that Kalshi's levels and settlement values are withheld, and that no signal arrives before its hour has settled. The relay now also refuses anything stamped more than a minute ahead of its clock, since the "settled before generatedAt" rules depend on the publisher's clock.
+  - **Tested (December 28):**
+    - 299 dashboard tests, including 17 for the watch, and 31 browser tests.
+    - On this computer, with a stand-in for healthchecks.io: the publisher stopped for 5 minutes. The record showed "Delayed" from 5 seconds after its last forecast and the price from 60 seconds after its last price, both put down to the publisher being disconnected. The alert went out after 3 minutes, and "ok" went out 4 seconds after the publisher returned.
+    - The first try of that test found that Cloudflare unloading the relay between checks (nothing connected) erased the outage. Fixed: the arrival times are saved, and an unload isn't counted as a restart.
+    - `npm run preview:audit` on the online preview: 3 minutes, every message passing, 28 signals checked, the longest wait between forecasts 3.5 seconds.
+  - **During the run:** nothing to do daily; an alert email means something to look at (the publisher's log on the server: `journalctl -u where-btc-publisher -n 30 -o cat`). About January 4, and again at the end: `npm run preview:status`, and `npm run preview:audit -- --minutes 60`. At the end, also download the two report files and a few messages and read them by hand (Section 12).
+  - **Unexplained problems and what caused them:** none yet.
 
 - **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
 - **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.

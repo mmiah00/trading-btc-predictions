@@ -19,6 +19,19 @@ describe("accept", () => {
     expect(r.ok && r.text).toBe(JSON.stringify(of("tick")));
   });
 
+  it("refuses messages stamped more than a minute ahead of its clock, by generatedAt or a tick's time", () => {
+    const now = Date.parse("2026-12-27T15:41:00Z");
+    const f = of("forecast");
+    const t = of("tick");
+    const at = (ms: number) => new Date(now + ms).toISOString();
+    expect(accept(JSON.stringify({ ...f, data: { ...f.data, generatedAt: at(59_000) } }), true, now).ok).toBe(true);
+    expect(accept(JSON.stringify({ ...f, data: { ...f.data, generatedAt: at(61_000) } }), true, now)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/61 s ahead of the relay's clock/),
+    });
+    expect(accept(JSON.stringify({ ...t, data: { ...t.data, at: at(120_000) } }), true, now).ok).toBe(false);
+  });
+
   it("rejects unknown fields, other types, junk and binary", () => {
     const f = of("forecast");
     const cases: [string | ArrayBuffer, RegExp][] = [
