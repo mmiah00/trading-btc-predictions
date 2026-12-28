@@ -62,6 +62,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/nowcast/nowcast.R`: which live price is closest to Kalshi's index right now (below)
 - `Rscript research/market_test/buckets.R`: the Kalshi comparison broken down by strike position (near, middle, far), with one-contract fees
 - `Rscript research/longshot/longshot.R`: experiment E9, whether buying NO on cheap upside strikes pays (below)
+- `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -215,4 +216,14 @@ Rscript research/longshot/longshot.R    # the registered test, February to Octob
 The rule (`b_longshot_taker` in the registry) was fixed before any of these prices were looked at. November is downloaded but kept for one confirmation run, only if the test passes (`--confirm`, logged in `registry/holdout.csv`). The resting-order version waits for two weeks of recorded order books.
 
 Tests: `Rscript research/longshot/tests/test_longshot.R`
+
+## Skew: are BTC's moves lopsided?
+
+The model's shape is symmetric: a move of 2 widths up is as likely as one down. `Rscript research/shape/skew.R` tests a skewed version (`sh_skew` in the registry), which stretches one side and shrinks the other by a factor g while keeping the same center and width. g = 1 is the current shape; below 1, big drops are more likely than big rises. Each month's g is fitted on earlier months only, from January 2025 to October 2026, on top of the weekend correction, and scored by the settlement log score.
+
+It matters for E9 too. If BTC's big upside moves really are rarer, the market's low prices on upside strikes are partly right, and our symmetric shape overprices them. The script also prints how often settlements landed more than 1, 1.5 and 2 widths up or down, against what each shape says.
+
+November is kept for one confirmation run (`--final`, after `research/volatility/e5.R --final`), only if the test passes. Log it in `registry/holdout.csv`.
+
+Tests: `Rscript research/shape/tests/test_shape.R`
 
