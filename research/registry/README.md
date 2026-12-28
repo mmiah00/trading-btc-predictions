@@ -40,7 +40,7 @@ The four `active` rows are the core of the model that paper trading uses. Under 
 | Column | Meaning |
 |---|---|
 | `id` | Short name, used in code and results |
-| `family` | volatility, calendar, shape, direction, or bias (a pricing bias traded directly, not a model input) |
+| `family` | volatility, calendar, shape, direction, bias (a pricing bias traded directly, not a model input), or ladder (strikes priced out of line with each other, traded directly) |
 | `class` | price-derived, market activity, external event, or calendar |
 | `experiment` | The test that judges it |
 | `hypothesis` | Why it should work: who is slow or wrong |

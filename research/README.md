@@ -63,6 +63,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/market_test/buckets.R`: the Kalshi comparison broken down by strike position (near, middle, far), with one-contract fees
 - `Rscript research/longshot/longshot.R`: experiment E9, whether buying NO on cheap upside strikes pays (below)
 - `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
+- `Rscript research/ladder/ladder.R`: experiment E4, whether a strike priced out of line with its neighbours pays (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -216,6 +217,14 @@ Rscript research/longshot/longshot.R    # the registered test, February to Octob
 The rule (`b_longshot_taker` in the registry) was fixed before any of these prices were looked at. November is downloaded but kept for one confirmation run, only if the test passes (`--confirm`, logged in `registry/holdout.csv`). The resting-order version waits for two weeks of recorded order books.
 
 Tests: `Rscript research/longshot/tests/test_longshot.R`
+
+## E4: one strike out of line
+
+Kalshi's prices across strikes usually follow a smooth curve. E4 asks whether a strike that breaks from its neighbours is mispriced, often a quote left behind after the others moved, by enough to pay the fee. It needs no model.
+
+At each minute from 55 to 5 before settlement, `research/ladder/ladder.R` fits Kalshi's curve to the ladder. It then prices each strike from the curve plus how far its two neighbours sit from it, so a smooth tilt across many strikes (such as the longshot bias E9 tests) cancels out. It buys one contract on the cheap side when the gap beats the fee by a cent for two minutes in a row and the neighbours agree with each other. At most one trade per event. It uses the market test's 1,500 sampled events, February to October (`e4_kink` in the registry).
+
+Tests: `Rscript research/ladder/tests/test_ladder.R`
 
 ## Skew: are BTC's moves lopsided?
 
