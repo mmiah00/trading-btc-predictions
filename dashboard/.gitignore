@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-sample
 dist-ssr
 *.local
 
@@ -24,3 +25,14 @@ dist-ssr
 *.sw?
 btc_dashboard_mockup.html
 dashboard-build-plan.md
+
+# Local Worker state and secrets (wrangler dev)
+.wrangler
+.dev.vars
+.env
+.preview.env
+
+# Browser tests (npm run e2e)
+.e2e
+test-results
+playwright-report

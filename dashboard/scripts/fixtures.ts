@@ -13,28 +13,28 @@ import { QUANTILES } from "../src/data/schema.ts";
 
 export type Scenario = { name: string; label: string; now: string; note: string };
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
 const NOW = Date.parse("2026-12-27T15:41:30Z"); // 10:41:30 a.m. in New York
 const SETTLE = Date.parse("2026-12-27T16:00:00Z");
 const DAILY_AT = "2026-12-27T05:12:00Z"; // calibration: runs just after the New York day ends
 const SETTLED = Date.parse("2026-12-27T15:00:00Z"); // portfolio: through the 10 AM ET settlement
-const REPORT_LAG = 4 * MIN; // and rebuilt this long after it
+export const REPORT_LAG = 4 * MIN; // and rebuilt this long after it
 const LATE_BY = 3; // hours, for the "record update late" state
-const SPOT = 49_881.37;
-const SIGMA = 0.00044; // per-minute relative spread
+export const SPOT = 49_881.37;
+export const SIGMA = 0.00044; // per-minute relative spread
 const MODEL_VERSION = "6";
 
-const iso = (t: number) => new Date(t).toISOString().replace(".000Z", "Z");
-const cents = (x: number) => Math.round(x * 100) / 100;
-const base = (generatedAt: number | string) => ({
+export const iso = (t: number) => new Date(t).toISOString().replace(".000Z", "Z");
+export const cents = (x: number) => Math.round(x * 100) / 100;
+export const base = (generatedAt: number | string) => ({
   schemaVersion: 1 as const,
   generatedAt: typeof generatedAt === "string" ? generatedAt : iso(generatedAt),
   isSample: true,
 });
 
 // Park–Miller generator and Box–Muller normals.
-function random(seed: number) {
+export function random(seed: number) {
   let s = seed;
   const u = () => (s = (s * 16807) % 2147483647) / 2147483647;
   for (let i = 0; i < 10; i++) u(); // small seeds give tiny first draws
@@ -43,7 +43,7 @@ function random(seed: number) {
 }
 
 // Standard normal CDF (Abramowitz and Stegun 7.1.26) and its inverse (Acklam).
-function Phi(x: number) {
+export function Phi(x: number) {
   const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
   const y = 1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-x * x / 2);
   return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
@@ -64,7 +64,7 @@ function invPhi(p: number) {
 // Spread of the settlement value: the mean of the 60 one-second prints before
 // settlement. With r of that minute still to come, the unknown part of the mean
 // has variance r^3 / 3 (in per-minute units), plus the drift until the window opens.
-const settleSd = (spot: number, msLeft: number) =>
+export const settleSd = (spot: number, msLeft: number) =>
   spot * SIGMA * Math.sqrt(Math.max(msLeft / MIN - 1, 0) + Math.min(msLeft / MIN, 1) ** 3 / 3);
 
 // ---- live messages -------------------------------------------------------
@@ -83,7 +83,7 @@ function history(seed: number, endAt: number): { price: Price; at: (t: number) =
   return { price: { ...base(endAt), points: pts.map(([t, p]) => [iso(t), cents(p)]) }, at };
 }
 
-function forecast(now: number, engineStatus: Forecast["engineStatus"], spot: number | null = SPOT): Forecast {
+export function forecast(now: number, engineStatus: Forecast["engineStatus"], spot: number | null = SPOT): Forecast {
   const settlesAt = Math.ceil((now + 1) / HOUR) * HOUR;
   const f = { ...base(now), settlesAt: iso(settlesAt), modelVersion: MODEL_VERSION, engineStatus, spot };
   if (spot === null) return { ...f, quantiles: null, fan: [] };
@@ -112,6 +112,7 @@ function signals(at: (t: number) => number, generatedAt: number, keepKalshi: boo
   const { u, gauss } = random(23);
   const out: Signal[] = [];
   for (let settle = Math.floor(generatedAt / HOUR) * HOUR; settle > generatedAt - 24 * HOUR; settle -= HOUR) {
+    let value: number | undefined; // an hour settles at one value, shared by its signals
     for (const minutesBefore of [30, 15]) {
       if (u() < 0.5) continue;
       const madeAt = settle - minutesBefore * MIN + 11_000;
@@ -120,7 +121,8 @@ function signals(at: (t: number) => number, generatedAt: number, keepKalshi: boo
       const level = Math.round((p0 + 0.9 * sd * gauss()) / 100) * 100;
       const pAbove = 1 - Phi((level - p0) / sd);
       const side = u() < 0.5 ? "above" : "below";
-      const value = cents(at(settle) + 4 * gauss());
+      const draw = gauss(); // drawn for every signal, so the other sample numbers stay as they were
+      value ??= cents(at(settle) + 4 * draw);
       const won = side === "above" ? value >= level : value < level;
       const s: Signal = {
         madeAt: iso(madeAt), settledAt: iso(settle), side,
@@ -135,12 +137,12 @@ function signals(at: (t: number) => number, generatedAt: number, keepKalshi: boo
 
 // ---- report files ---------------------------------------------------------
 
-// `days` full New York days ending Dec 26, then Dec 27 so far: `todayHours`
-// settlements (12 AM onward). Today's draws come last, so the full days are
-// the same whatever todayHours is.
-function book(seed: number, days: number, edge: number, losingTail = 0, todayHours = 0): Book {
+// `days` full New York days ending the day before `today`, then `today` so
+// far: `todayHours` settlements (12 AM onward). Today's draws come last, so
+// the full days are the same whatever todayHours is.
+export function book(seed: number, days: number, edge: number, losingTail = 0, todayHours = 0, today = "2026-12-27"): Book {
   const { u, gauss } = random(seed);
-  const end = Date.parse("2026-12-26T00:00:00Z");
+  const end = Date.parse(`${today}T00:00:00Z`) - 24 * HOUR;
   const perEvent: number[] = [];
   const rows: Book["days"] = [];
   for (let i = days - 1; i >= 0; i--) {
@@ -157,7 +159,7 @@ function book(seed: number, days: number, edge: number, losingTail = 0, todayHou
     const mean = losingTail ? -0.1 : edge;
     const xs = Array.from({ length: events }, () => cents(mean + 0.42 * gauss()));
     perEvent.push(...xs);
-    rows.push({ date: "2026-12-27", events, netUsd: cents(xs.reduce((a, b) => a + b, 0)) });
+    rows.push({ date: today, events, netUsd: cents(xs.reduce((a, b) => a + b, 0)) });
   }
   return { days: rows, summary: summarize(rows, perEvent) };
 }
@@ -178,13 +180,13 @@ function summarize(days: Book["days"], perEvent: number[]): Book["summary"] {
 
 const emptyBook: Book = { days: [], summary: summarize([], []) };
 
-function portfolio(live: Book, paper: Book, settled = SETTLED): Portfolio {
+export function portfolio(live: Book, paper: Book, settled = SETTLED): Portfolio {
   return { ...base(settled + REPORT_LAG), settledThrough: iso(settled), live, paper };
 }
 
 // About 7 forecasts per settled hour. The 95% range is a Wilson interval on the
 // effective count (forecasts / 7), standing in for R's clustered range.
-function calibration(): Calibration {
+export function calibration(generatedAt: number | string = DAILY_AT): Calibration {
   const { u, gauss } = random(41);
   const perEvent = 7;
   const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -197,7 +199,7 @@ function calibration(): Calibration {
     return { forecast, observed, low: r3(Math.min(observed, mid - half)), high: r3(Math.max(observed, mid + half)), n };
   });
   const forecasts = bins.reduce((n, b) => n + b.n, 0);
-  return { ...base(DAILY_AT), forecasts, events: Math.round(forecasts / perEvent), bins, coverage50: 0.487, coverage90: 0.884 };
+  return { ...base(generatedAt), forecasts, events: Math.round(forecasts / perEvent), bins, coverage50: 0.487, coverage90: 0.884 };
 }
 
 const emptyCalibration: Calibration = { ...base(DAILY_AT), forecasts: 0, events: 0, bins: [], coverage50: null, coverage90: null };

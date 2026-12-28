@@ -1,0 +1,30 @@
+// The deployed site: one Worker serves the built page (dist/, from
+// `npm run build:live`) and runs the live relay (worker/index.ts). The page,
+// /live and /reports/ share one address, so one Cloudflare Access login
+// covers them all. Locally: `npm run live`. Deploying: README, "The private preview".
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "where-btc",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    // These go to the relay; everything else is a file of the built page.
+    "run_worker_first": ["/live", "/publish", "/reports/*"]
+  },
+  // Only the workers.dev address, which Cloudflare Access protects. Per-version
+  // preview addresses are off, so there's no second way in.
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "FEED", "class_name": "LiveFeed" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveFeed"] }],
+  "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "where-btc-reports" }],
+  "vars": {
+    // Kalshi strike levels and settlement values stay out until written approval.
+    "KALSHI_FIELDS": "withhold"
+  }
+  // PUBLISH_TOKEN is a secret: `npm run preview:token` sets it on Cloudflare,
+  // and .dev.vars (never committed) holds a local one.
+}

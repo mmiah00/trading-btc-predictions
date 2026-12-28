@@ -339,7 +339,7 @@
           "modelProbability": 0.242,
           "won": false,
           "level": 49600,
-          "settlementValue": 49563.48
+          "settlementValue": 49564.22
         },
         {
           "madeAt": "2026-12-26T18:30:11Z",
@@ -357,7 +357,7 @@
           "modelProbability": 0.315,
           "won": false,
           "level": 49600,
-          "settlementValue": 49493.35
+          "settlementValue": 49484.32
         },
         {
           "madeAt": "2026-12-26T19:30:11Z",
@@ -375,7 +375,7 @@
           "modelProbability": 0.697,
           "won": true,
           "level": 49400,
-          "settlementValue": 49352.24
+          "settlementValue": 49349.72
         },
         {
           "madeAt": "2026-12-26T20:30:11Z",
@@ -438,7 +438,7 @@
           "modelProbability": 0.744,
           "won": true,
           "level": 49600,
-          "settlementValue": 49696.79
+          "settlementValue": 49703.73
         },
         {
           "madeAt": "2026-12-27T04:30:11Z",
@@ -456,7 +456,7 @@
           "modelProbability": 0.688,
           "won": true,
           "level": 50000,
-          "settlementValue": 49865.5
+          "settlementValue": 49864.25
         },
         {
           "madeAt": "2026-12-27T05:30:11Z",
@@ -501,7 +501,7 @@
           "modelProbability": 0.643,
           "won": false,
           "level": 50400,
-          "settlementValue": 50326.95
+          "settlementValue": 50322.78
         },
         {
           "madeAt": "2026-12-27T10:30:11Z",
@@ -519,7 +519,7 @@
           "modelProbability": 0.76,
           "won": false,
           "level": 50000,
-          "settlementValue": 49915.62
+          "settlementValue": 49926.48
         },
         {
           "madeAt": "2026-12-27T13:45:11Z",

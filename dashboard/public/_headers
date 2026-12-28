@@ -1,0 +1,17 @@
+# Headers for the page's own files on Cloudflare (Workers static assets). The
+# relay sets its own on /live, /publish and /reports/ (worker/index.ts).
+#
+# The policy allows only this site's own files, plus the one inline script in
+# index.html (it picks the theme before the first paint), named by its SHA-256
+# hash. Editing that script changes the hash: a test says when to update it.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-DEYGUx48DzRlMu4MqsqM1K/gY+jNUVGc0gjkC1UZJpA='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  X-Robots-Tag: noindex, nofollow
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+
+# Built files have the content's hash in their names, so they can be kept a year.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

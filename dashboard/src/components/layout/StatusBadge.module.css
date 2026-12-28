@@ -19,9 +19,12 @@
 .badge[data-status="live"],
 .badge[data-status="settling"] { --tone: var(--up); }
 .badge[data-status="stale"],
-.badge[data-status="waiting"] { --tone: var(--warn); }
+.badge[data-status="waiting"],
+.badge[data-status="reconnecting"],
+.badge[data-status="no-network"] { --tone: var(--warn); }
 .badge[data-status="halted"] { --tone: var(--down); }
-.badge[data-status="connecting"] .dot { animation: pulse 1.2s var(--ease) infinite; }
+.badge[data-status="connecting"] .dot,
+.badge[data-status="reconnecting"] .dot { animation: pulse 1.2s var(--ease) infinite; }
 
 .dot {
   width: 8px;

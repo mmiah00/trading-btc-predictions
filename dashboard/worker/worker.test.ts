@@ -1,0 +1,239 @@
+// The relay end to end: the real Workers runtime on a local port, with real
+// WebSockets, the way the publisher and browsers will use it.
+import { mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createTestHarness } from "wrangler";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Envelope } from "../src/data/schema.ts";
+
+const TOKEN = "test-only-token-0123456789abcdef0123456789";
+// The Worker also serves the built page from dist/; a fresh checkout may not have built it.
+mkdirSync(new URL("../dist", import.meta.url), { recursive: true });
+const server = createTestHarness({
+  root: fileURLToPath(new URL("..", import.meta.url)),
+  workers: [{ configPath: "./wrangler.jsonc", secrets: { PUBLISH_TOKEN: TOKEN } }],
+});
+
+const messages = JSON.parse(
+  readFileSync(new URL("../public/fixtures/normal/live.json", import.meta.url), "utf8"),
+) as Envelope[];
+const of = <T extends Envelope["type"]>(type: T) => messages.find((m) => m.type === type) as Extract<Envelope, { type: T }>;
+// A forecast told apart from others by when it was made.
+const forecastAt = (generatedAt: string) => {
+  const f = of("forecast");
+  return { ...f, data: { ...f.data, generatedAt } };
+};
+
+// Node's WebSocket accepts headers; the browser one (and so the DOM types) does not.
+type NodeWebSocket = new (url: string, init: { headers?: Record<string, string> }) => WebSocket;
+
+type Socket = {
+  next(ms?: number): Promise<string>;
+  quiet(ms?: number): Promise<void>;
+  send(m: unknown): void;
+  close(): void;
+};
+
+let wsBase = "";
+
+function connect(path: string, headers: Record<string, string> = {}): Promise<Socket> {
+  const ws = new (WebSocket as unknown as NodeWebSocket)(wsBase + path, { headers });
+  const inbox: string[] = [];
+  let waiting: ((m: string) => void) | undefined;
+  ws.onmessage = (e) => {
+    const m = String(e.data);
+    if (waiting) {
+      const w = waiting;
+      waiting = undefined;
+      w(m);
+    } else inbox.push(m);
+  };
+  const socket: Socket = {
+    next: (ms = 3000) =>
+      inbox.length
+        ? Promise.resolve(inbox.shift()!)
+        : new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              waiting = undefined;
+              reject(new Error(`nothing arrived on ${path} in ${ms} ms`));
+            }, ms);
+            waiting = (m) => {
+              clearTimeout(timer);
+              resolve(m);
+            };
+          }),
+    quiet: async (ms = 300) => {
+      await new Promise((r) => setTimeout(r, ms));
+      expect(inbox).toEqual([]);
+    },
+    send: (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m)),
+    close: () => ws.close(),
+  };
+  return new Promise((resolve, reject) => {
+    ws.onopen = () => resolve(socket);
+    ws.onerror = () => reject(new Error(`could not open ${path}`));
+  });
+}
+
+const publisher = () => connect("/publish", { Authorization: `Bearer ${TOKEN}` });
+
+// A visitor, after the clock and the backlog have arrived.
+async function viewer(): Promise<Socket> {
+  const v = await connect("/live");
+  expect(JSON.parse(await v.next()).type).toBe("clock");
+  for (;;) {
+    try {
+      await v.next(250);
+    } catch {
+      return v;
+    }
+  }
+}
+
+beforeAll(async () => {
+  const { url } = await server.listen();
+  wsBase = url.href.replace(/^http/, "ws").replace(/\/$/, "");
+}, 60_000);
+
+afterAll(() => server.close());
+
+describe("who may connect", () => {
+  const upgrade = (path: string, extra: Record<string, string> = {}) =>
+    server.fetch(path, { headers: { Upgrade: "websocket", ...extra } });
+
+  it("refuses a publisher without the right token", async () => {
+    for (const auth of [undefined, "Bearer wrong", `Bearer ${TOKEN}x`, TOKEN]) {
+      const res = await upgrade("/publish", auth ? { Authorization: auth } : {});
+      expect(res.status, String(auth)).toBe(403);
+    }
+  });
+
+  it("accepts the publisher and visitors", async () => {
+    const p = await publisher();
+    const v = await connect("/live");
+    p.close();
+    v.close();
+  });
+
+  it("asks for a WebSocket on the socket paths, checking the publisher's token first", async () => {
+    expect((await server.fetch("/live")).status).toBe(426);
+    expect((await server.fetch("/publish")).status).toBe(403);
+    expect((await server.fetch("/publish", { headers: { Authorization: `Bearer ${TOKEN}` } })).status).toBe(426);
+  });
+
+  it("knows no other paths (the page's own files are served before the relay sees a request)", async () => {
+    for (const path of ["/nothing-here", "/reports/", "/reports/secret.json", "/reports/portfolio.json.bak", "/live/x"])
+      expect((await server.fetch(path)).status, path).toBe(404);
+  });
+});
+
+describe("relaying", () => {
+  it("passes a valid message to every visitor, exactly as checked", async () => {
+    const [a, b] = [await viewer(), await viewer()];
+    const p = await publisher();
+    const f = forecastAt("2026-12-27T15:41:29Z");
+    p.send(f);
+    expect(JSON.parse(await a.next())).toEqual(f);
+    expect(await b.next()).toBe(JSON.stringify(f));
+    [a, b, p].forEach((s) => s.close());
+  });
+
+  it("drops a message that fails the contract and tells the publisher why", async () => {
+    const v = await viewer();
+    const p = await publisher();
+    const f = of("forecast");
+    p.send({ ...f, data: { ...f.data, ask: 0.51 } });
+    expect(JSON.parse(await p.next())).toMatchObject({ type: "rejected", reason: expect.stringMatching(/data contract/) });
+    p.send("junk");
+    expect(JSON.parse(await p.next())).toMatchObject({ type: "rejected", reason: "not valid JSON" });
+    await v.quiet();
+    [v, p].forEach((s) => s.close());
+  });
+
+  it("ignores anything a visitor sends", async () => {
+    const [a, b] = [await viewer(), await viewer()];
+    a.send(forecastAt("2026-12-27T15:41:30Z"));
+    await Promise.all([a.quiet(), b.quiet()]);
+    [a, b].forEach((s) => s.close());
+  });
+
+  it("withholds Kalshi fields by default", async () => {
+    const v = await viewer();
+    const p = await publisher();
+    p.send(of("signals"));
+    const got = await v.next();
+    expect(got).not.toMatch(/"level"|"settlementValue"/);
+    expect(JSON.parse(got).data.signals).toHaveLength(of("signals").data.signals.length);
+    [v, p].forEach((s) => s.close());
+  });
+
+  it("answers a visitor's ping", async () => {
+    const v = await viewer();
+    v.send("ping");
+    expect(await v.next()).toBe("pong");
+    v.close();
+  });
+});
+
+describe("a new visitor", () => {
+  it("gets the clock, then the latest history, signals, forecast and recent ticks", async () => {
+    const p = await publisher();
+    const ticks = messages.filter((m) => m.type === "tick");
+    const f = forecastAt("2026-12-27T15:41:31Z");
+    for (const m of [of("history"), of("signals"), f, ...ticks]) p.send(m);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const before = Date.now();
+    const v = await connect("/live");
+    const clock = JSON.parse(await v.next());
+    expect(clock.type).toBe("clock");
+    expect(Math.abs(Date.parse(clock.data.at) - before)).toBeLessThan(5_000);
+    const backlog: string[] = [];
+    for (let i = 0; i < 3 + ticks.length; i++) backlog.push(await v.next());
+    expect(backlog.map((m) => JSON.parse(m).type)).toEqual(["history", "signals", "forecast", ...ticks.map(() => "tick")]);
+    expect(JSON.parse(backlog[2]!)).toEqual(f);
+    await v.quiet();
+    [v, p].forEach((s) => s.close());
+  });
+
+  it("still gets the last state after the relay restarts", async () => {
+    const p = await publisher();
+    const f = forecastAt("2026-12-27T15:41:32Z");
+    p.send(f); // saved when the publisher disconnects, even though one was just saved
+    await new Promise((r) => setTimeout(r, 100));
+    p.close();
+    await new Promise((r) => setTimeout(r, 300));
+    await server.getWorker().evictDurableObject("LiveFeed", { name: "btc", webSockets: "close" });
+
+    const v = await connect("/live");
+    const got = [];
+    for (let i = 0; i < 5; i++) got.push(JSON.parse(await v.next()));
+    expect(got.map((m) => m.type)).toEqual(["clock", "history", "signals", "forecast", "tick"]);
+    expect(got[3]).toEqual(f);
+    v.close();
+  });
+});
+
+describe("report files", () => {
+  it("serves the two reports from R2, with revalidation", async () => {
+    const env = await server.getWorker<{ REPORTS: R2BucketLike }>().getEnv();
+    const body = JSON.stringify({ hello: "portfolio" });
+    await env.REPORTS.put("portfolio.json", body);
+
+    const res = await server.fetch("/reports/portfolio.json");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/application\/json/);
+    expect(res.headers.get("cache-control")).toBe("no-cache");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(await res.text()).toBe(body);
+
+    const etag = res.headers.get("etag")!;
+    const again = await server.fetch("/reports/portfolio.json", { headers: { "If-None-Match": etag } });
+    expect(again.status).toBe(304);
+
+    expect((await server.fetch("/reports/calibration.json")).status).toBe(404); // not uploaded yet
+    expect((await server.fetch("/reports/portfolio.json", { method: "POST", body: "{}" })).status).toBe(405);
+  });
+});
+
+type R2BucketLike = { put(key: string, value: string): Promise<unknown> };

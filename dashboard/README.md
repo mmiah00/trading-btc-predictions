@@ -14,24 +14,84 @@ The pill at the bottom right switches between sample page states (normal, final 
 
 Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run `nvm use`.
 
+### The live version
+
+```bash
+npm run live       # then open http://127.0.0.1:5173, in two windows if you like
+```
+
+This runs the whole live path on your computer: the relay (a Cloudflare Worker, run locally by `wrangler dev`), a stand-in publisher sending made-up messages every second, and the site connected to them. Nothing leaves your computer. Ctrl-C stops it all.
+
+- The first run makes a local publish token in `.dev.vars`. Git ignores that file; don't share it.
+- `npm run live -- --engine halted` (or `off`) shows what visitors see when trading stops.
+- `npm run live -- --withhold-kalshi` shows the page without strike levels and settlement values.
+- To watch the delayed and reconnecting states, run the parts in separate terminals, so you can stop and restart each one: `npm run live:relay`, then `npm run live:reports` once, then `npm run live:site` and `npm run live:publish`. Stop the publisher and the page says "Delayed" within 5 seconds; stop the relay and it says "Reconnecting", then recovers by itself when the relay is back.
+
+## The private preview
+
+The site online, behind a login only you can pass (milestone 6). One Cloudflare Worker serves the page and runs the relay, and Cloudflare Access asks for your email before anything loads.
+
+**What it costs:** nothing at this size. The Workers Free plan covers the preview. Cloudflare asks for payment details before it turns on R2 (where the report files live) and Zero Trust (the login), even on their free plans.
+
+**One-time setup**, in this order:
+
+1. **Sign in:** `npx wrangler login`. It opens your browser; approve it there.
+2. **Storage:** in the Cloudflare dashboard, open R2 and finish its free sign-up. Then run `npx wrangler r2 bucket create where-btc-reports`.
+3. **Login service:** in the dashboard, open Zero Trust once. Pick a team name and the Free plan.
+4. **Deploy:** `npm run deploy`. It prints the site's address, `https://where-btc.<your-subdomain>.workers.dev`. Copy `.preview.env.example` to `.preview.env` and put that address in `RELAY_URL`.
+5. **Put it behind the login, straight away:**
+   - In the dashboard, open Workers & Pages, then `where-btc`, then Settings, then Domains & Routes.
+   - Turn on Cloudflare Access for the workers.dev address.
+   - Edit its policy so only your email address is allowed.
+
+   Until then, anyone who knows the address could open it. It shows only made-up sample data, and the address isn't published anywhere.
+6. **Let the publisher through:**
+   - In Zero Trust, open Access controls, then Service credentials, and create a service token called `where-btc-publisher`.
+   - Put its Client ID and Client Secret in `.preview.env`. The secret is shown only once.
+   - In the `where-btc` Access application, add a policy with the action **Service Auth** that includes that token.
+7. **Publish token:** `npm run preview:token`. It sets the relay's publish token on Cloudflare and saves a copy in `.preview.env`, without showing it.
+8. **Check:** `npm run preview:check` must end with "The preview is behind its login".
+
+**To watch it live:**
+- Run `npm run preview:reports` once to upload sample reports.
+- Run `npm run preview:publish` while the page is open. When you stop it with Ctrl-C, the page says "Delayed".
+
+**To update the site:** run `npm run deploy` again.
+
+`.preview.env` holds the preview's secrets. Git ignores it; don't share it.
+
 ## Commands
 
 | Command | Does |
 |---|---|
-| `npm run dev` | Local site that reloads as files change |
-| `npm run check` | Type check, lint and all tests; run before committing |
+| `npm run dev` | Local site on the sample data, reloading as files change |
+| `npm run live` | The live path locally: relay, stand-in publisher and site |
+| `npm run live:relay`, `live:site`, `live:publish` | The same three parts, one per terminal |
+| `npm run live:reports` | Upload fresh sample report files to the local relay |
+| `npm run check` | Type check, lint and all unit tests; run before committing |
+| `npm run e2e` | Browser tests: builds both sites, starts them, and runs `e2e/` in Chromium (about 40 s) |
+| `npm run build:live` | The live build in `dist/`, the folder Cloudflare serves (`npm run build` makes the sample build in `dist-sample/`) |
+| `npm run deploy` | Live build, then upload to Cloudflare |
+| `npm run preview:token`, `preview:reports`, `preview:publish`, `preview:check` | The private preview: see above |
 | `npm test` | Tests only |
 | `npm run fixtures` | Regenerates the sample data in `public/fixtures/` after editing `scripts/fixtures.ts` |
 | `npm run schema` | Re-exports the report files' JSON Schema to `../publisher/reports/schema/` for R |
-| `npm run build` | Production build in `dist/` |
 
 ## Where things are
 
 | Path | What |
 |---|---|
 | `src/data/schema.ts` | The data contract. Everything a visitor receives must pass it; unknown fields are rejected. |
-| `src/data/live.ts` | Turns socket messages into page state. The live feed (milestone 5) and the sample replay share it. |
+| `src/data/live.ts` | Turns socket messages into page state. The live feed and the sample replay share it. |
+| `src/data/feed.ts`, `useLiveFeed.ts` | The live connection: reconnects with growing waits, spots dead connections with a ping, corrects a visitor's wrong clock. |
 | `src/data/useReport.ts`, `useSample.ts` | Load the report files (portfolio every 3 minutes, calibration hourly) and the sample states. |
+| `src/App.tsx`, `src/Page.tsx` | `App` picks the source (sample files, or the live relay when built with `VITE_FEED=live`); `Page` draws the page from it. |
+| `worker/` | The relay (`index.ts`, configured in `wrangler.jsonc`): checks every publisher message against the contract, passes it to every visitor, keeps the last state through restarts, serves the report files. `relay.ts` holds the checks. |
+| `scripts/live/` | `npm run live`: the stand-in publisher (`sim.ts`, `publish.ts`), sample reports (`reports.ts`) and the launcher (`run.ts`). |
+| `scripts/preview/` | The private preview's publish token (`token.ts`) and login check (`check.ts`). |
+| `public/_headers` | The page's security headers on Cloudflare. Its policy names the one inline script by hash; a test says when to update it. |
+| `e2e/` | Browser tests: every sample state at two widths, themes, keyboard, and the live site as Cloudflare serves it. |
+| `../.github/workflows/dashboard.yml` | Runs `check`, both builds and the browser tests on GitHub for every push that touches the dashboard. |
 | `src/lib/` | Status rules (`status.ts`), formatting (`format.ts`), reading a chance off the 50 outcomes (`probability.ts`), price series (`series.ts`), the theme switch (`theme.ts`), the page clock. |
 | `src/index.css` | Both themes. Components use only its role colors (`--accent-text`, `--chart-price`, ...), so a theme is changed in one place. |
 | `src/components/background/` | The liquid-metal WebGL background. Its look is set by the constants at the top of `shader.ts`. |
@@ -39,7 +99,7 @@ Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run 
 | `src/components/calibration/` | "Are the probabilities honest?": the calibration chart (`CalibrationChart.tsx`) and how often the fan's ranges held. |
 | `src/components/signals/` | The signal log: a table on wide screens, cards on phones. |
 | `src/components/portfolio/` | The record. `pnl.ts` builds the running total and finds the largest fall to shade; `PnlChart.tsx` draws it; `StatRow.tsx` shows the report's four numbers. |
-| `src/components/shared/` | Parts every section uses: glass panel, numbered section, chart frame, shared chart styles and tooltip (`Chart.module.css`, `ChartTip.tsx`), the pressed-button row (`Segmented.tsx`), "Show the numbers" (`Numbers.tsx`), placeholder. |
+| `src/components/shared/` | Parts every section uses: glass panel, numbered section, chart frame, shared chart styles and tooltip (`Chart.module.css`, `ChartTip.tsx`), the pressed-button row (`Segmented.tsx`), "Show the numbers" (`Numbers.tsx`). |
 | `src/components/` | Other page parts: `layout/`, `dev/`. |
 | `scripts/fixtures.ts` | The seeded sample-data generator. Levels follow the paper-trading log. |
 | `public/fixtures/<state>/` | `live.json` (socket messages a new visitor gets), `portfolio.json`, `calibration.json`. |
@@ -48,5 +108,6 @@ Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run 
 
 - The browser does no model math. It only reads the quantiles and summaries it is sent.
 - Only settled events are published: signals after their hour settles, and the portfolio through its last settlement (today's day shown as "so far"). The schema rejects anything earlier.
-- No secrets in this folder. Anything here can be read by a visitor.
+- No secrets in this folder. Anything here can be read by a visitor. The publish token lives only in `.dev.vars` locally (ignored by git) and as a Cloudflare secret when deployed.
+- The relay relays only messages that pass the contract, and withholds Kalshi fields unless told to show them.
 - Search engines are told to stay away (`noindex`) until the public launch.

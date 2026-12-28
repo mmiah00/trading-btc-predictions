@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:live": "tsc -b && VITE_FEED=live vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "lint": "oxlint",
@@ -13,7 +14,18 @@
     "test:watch": "vitest",
     "fixtures": "node scripts/make-fixtures.ts",
     "schema": "node scripts/export-schema.ts",
-    "check": "tsc -b && oxlint && vitest run"
+    "check": "tsc -b && oxlint && vitest run",
+    "live": "node scripts/live/run.ts",
+    "live:relay": "mkdir -p dist && WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true wrangler dev --ip 127.0.0.1 --port 8787 --show-interactive-dev-session=false --var KALSHI_FIELDS:show",
+    "live:site": "VITE_FEED=live vite --host 127.0.0.1 --port 5173 --strictPort",
+    "live:publish": "node scripts/live/publish.ts",
+    "live:reports": "node scripts/live/reports.ts",
+    "e2e": "playwright test",
+    "deploy": "npm run build:live && WRANGLER_SEND_METRICS=false wrangler deploy",
+    "preview:token": "node --env-file-if-exists=.preview.env scripts/preview/token.ts",
+    "preview:reports": "node --env-file=.preview.env scripts/live/reports.ts --remote",
+    "preview:publish": "node --env-file=.preview.env scripts/live/publish.ts",
+    "preview:check": "node --env-file=.preview.env scripts/preview/check.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist-mono": "^6.0.1",
@@ -26,6 +38,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@playwright/test": "^1.66.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
@@ -41,7 +54,8 @@
     "oxlint": "^1.98.0",
     "typescript": "~7.1.2",
     "vite": "^8.4.5",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
   },
   "engines": {
     "node": ">=22.22.2"

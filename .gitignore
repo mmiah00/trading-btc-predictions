@@ -1,6 +1,8 @@
 recorder/build/
 engine/build/
 data/
+# ...but not the dashboard's code folder of that name
+!dashboard/src/data/
 *.pem
 *.key
 *:Zone.Identifier

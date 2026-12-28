@@ -216,6 +216,8 @@ Rscript research/longshot/longshot.R    # the registered test, February to Octob
 
 The rule (`b_longshot_taker` in the registry) was fixed before any of these prices were looked at. November is downloaded but kept for one confirmation run, only if the test passes (`--confirm`, logged in `registry/holdout.csv`). The resting-order version waits for two weeks of recorded order books.
 
+**Result (December 28, 2026): rejected.** Over 35,136 qualifying strikes on 6,382 events, buying NO made −0.21¢ per contract after fees (−0.73 to +0.29). The bias is real, since YES settled 0.8 to 2.3 points less often than its mid in every band and at both checkpoints, but half the spread plus the fee costs about as much. The resting-order version, which pays neither, is still to be tested. November not used.
+
 Tests: `Rscript research/longshot/tests/test_longshot.R`
 
 ## E4: one strike out of line

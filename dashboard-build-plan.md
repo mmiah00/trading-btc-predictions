@@ -82,7 +82,7 @@ npm install -D wrangler @types/d3-scale @types/d3-shape vitest @testing-library/
 
 Turn on `strict` and `noUncheckedIndexedAccess` in the TypeScript config.
 
-**As built (milestone 1, December 28, 2026):** Node 26 LTS (current Vitest and jsdom need Node 22.12 or newer), Vite 8, React 19, TypeScript 7, Zod 4, Vitest 4. Wrangler is added in milestone 5. Fonts are Inter and Geist Mono, self-hosted (SIL Open Font License).
+**As built (milestone 1, December 28, 2026):** Node 26 LTS (current Vitest and jsdom need Node 22.12 or newer), Vite 8, React 19, TypeScript 7, Zod 4, Vitest 4. Milestone 5 added Wrangler 4 and `@cloudflare/workers-types`. Fonts are Inter and Geist Mono, self-hosted (SIL Open Font License).
 
 **Look:** liquid metal in two themes. The site is called "Where BTC".
 
@@ -109,7 +109,7 @@ trading-btc-predictions/
     public/fixtures/        sample JSON for every state
     scripts/export-schema.ts
     src/
-      data/                 schema.ts, useLiveFeed.ts, useReport.ts
+      data/                 schema.ts, feed.ts, useLiveFeed.ts, useReport.ts
       lib/                  probability.ts, status.ts, format.ts
       components/
         layout/             Header, CurrentPrice, StatusBadge, Footer
@@ -119,8 +119,11 @@ trading-btc-predictions/
         calibration/        CalibrationChart, CoverageTable
         signals/            SignalTable
         shared/             ChartFrame, Readout, Disclaimer
-      App.tsx
-  worker/                   live-feed Worker and Durable Object
+      App.tsx, Page.tsx
+    worker/                 the relay: Worker and Durable Object (wrangler.jsonc)
+    scripts/live/           npm run live: stand-in publisher and sample reports
+    scripts/preview/        the private preview's token and login check
+    e2e/                    browser tests (Playwright)
   publisher/
     live/                   C++ live publisher
     reports/                R scripts, schema/*.json, tests
@@ -132,8 +135,9 @@ trading-btc-predictions/
 |---|---|---|---|
 | `forecast` | live publisher | every second | socket |
 | `tick` (latest price) | live publisher | when the price changes | socket |
-| `history` (24 hours of price) | live publisher | every minute, given to new visitors | socket |
+| `history` (24 hours of price) | live publisher | every 5 minutes | socket |
 | `signals` | live publisher | every minute; new entries only after settlement | socket |
+| `clock` (the relay's time) | relay | first, on every visitor connection | socket |
 | `portfolio.json` | R | after every hourly settlement | R2 file |
 | `calibration.json` | R | once a day | R2 file |
 
@@ -224,99 +228,37 @@ export type Portfolio = z.infer<typeof Portfolio>;
 export type Calibration = z.infer<typeof Calibration>;
 ```
 
-`strictObject` rejects unknown fields. The Worker imports this same schema and drops any socket message that fails, so a stray `ask` or `fill_price` never reaches a visitor. For the report files, export JSON Schema (`z.toJSONSchema(Portfolio, { target: "draft-7" })`) and have R validate with `jsonvalidate` (`engine = "ajv"`) before uploading.
+`strictObject` rejects unknown fields. As built, the schema also has `Clock` and `ViewerMessage` (everything a visitor's socket can receive); a publisher can't send a clock. The Worker imports this same schema and drops any socket message that fails, so a stray `ask` or `fill_price` never reaches a visitor. For the report files, export JSON Schema (`z.toJSONSchema(Portfolio, { target: "draft-7" })`) and have R validate with `jsonvalidate` (`engine = "ajv"`) before uploading.
 
 ### The live feed
 
-`worker/index.ts`:
+**As built (milestone 5, December 28, 2026).** The relay is one Cloudflare Worker with one Durable Object, in `dashboard/worker/`. It shares the data contract with the page, so both check messages against the same schema.
 
-```ts
-import { DurableObject } from "cloudflare:workers";
-import { Envelope } from "../dashboard/src/data/schema";
+| Path | Who | What happens |
+|---|---|---|
+| `/publish` | the live publisher | WebSocket. Needs `Authorization: Bearer <PUBLISH_TOKEN>`, checked in constant time; with no token set, nobody can publish. A wrong token gets 403 before anything else, so the publisher can tell it from a network fault. |
+| `/live` | every visitor | WebSocket, listen-only: anything a visitor sends is ignored. On connecting, a visitor gets the relay's clock, then the latest history, signals and forecast, then the last few ticks. |
+| `/reports/portfolio.json`, `/reports/calibration.json` | every visitor | R's files, read from an R2 bucket. Only these two names exist. Served with an ETag, so the page's checks every few minutes cost almost nothing when nothing changed. |
 
-interface Env { FEED: DurableObjectNamespace<LiveFeed>; PUBLISH_TOKEN: string }
+- **Checking:** each publisher message must pass `Envelope`. It is relayed re-serialized from the checked copy, so visitors get exactly what was checked. One that fails is dropped, and the publisher gets `{"type":"rejected","reason":...}` naming the field.
+- **Kalshi fields:** strike levels and settlement values are removed by the relay as well, unless `KALSHI_FIELDS` is set to `show` (after written approval). Redaction still happens in the publisher first; this is the second gate.
+- **Restarts:** the latest messages are saved in the object's storage, so a visitor arriving after a restart or a quiet spell sees the last state, marked delayed, instead of nothing. The forecast is saved at most every 10 seconds and when the publisher disconnects, which keeps storage writes near 20,000 a day.
+- **Cost:** a publisher sending every second keeps the object awake all month, about 324,000 of the 400,000 GB-seconds the $5 plan includes. Incoming messages bill at 20 to 1 (about 4,800 requests a day); messages to visitors are free. Visitors' keep-alive pings are answered without waking the object. Prices as of December 2026.
+- **History** is sent every 5 minutes to everyone, not only to new visitors, so a page left open all day keeps a full 24-hour line.
 
-export default {
-  async fetch(req: Request, env: Env) {
-    const path = new URL(req.url).pathname;
-    if (req.headers.get("Upgrade") !== "websocket" || !["/live", "/publish"].includes(path))
-      return new Response("Not found", { status: 404 });
-    if (path === "/publish" && req.headers.get("Authorization") !== `Bearer ${env.PUBLISH_TOKEN}`)
-      return new Response("Forbidden", { status: 403 });
-    return env.FEED.get(env.FEED.idFromName("btc")).fetch(req);
-  },
-};
+**The page's side** (`src/data/feed.ts`, `useLiveFeed.ts`):
 
-export class LiveFeed extends DurableObject<Env> {
-  private latest = new Map<string, string>();
+- **Reconnecting:** after a drop it reconnects, waiting 1, 2, 4 seconds and so on, up to 30, with randomness so visitors don't all return at once. It retries at once when the network comes back or the tab is shown again.
+- **Dead connections:** a quiet connection is checked with a ping after 20 seconds and replaced if there's no answer within 10. A dead connection can otherwise look open for minutes.
+- **Visitor clocks:** the offset is the smallest recent gap between a message's send time and its arrival (the relay's clock on connecting, then each forecast). Ages and countdowns use the corrected time, so a visitor whose clock is a minute off still sees "Live".
+- **Badge states:**
+  - Connecting
+  - Reconnecting, with the age of what is shown
+  - No network, when the visitor is offline
+  - "Feed unavailable" after three failed attempts
+  - Otherwise the forecast's own status. A disconnected socket counts as stale, so the forecast greys out.
 
-  async fetch(req: Request) {
-    const role = new URL(req.url).pathname === "/publish" ? "publisher" : "viewer";
-    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server, [role]);
-    if (role === "viewer") for (const msg of this.latest.values()) server.send(msg);
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    if (!this.ctx.getTags(ws).includes("publisher") || typeof raw !== "string") return;
-    let json: unknown;
-    try { json = JSON.parse(raw); } catch { return; }
-    const msg = Envelope.safeParse(json);
-    if (!msg.success) return;
-    this.latest.set(msg.data.type, raw);
-    if (msg.data.type === "history") return;   // only sent to new visitors
-    for (const viewer of this.ctx.getWebSockets("viewer")) viewer.send(raw);
-  }
-}
-```
-
-Add the Durable Object binding and migration in `wrangler.jsonc`, and set the token with `wrangler secret put PUBLISH_TOKEN`.
-
-`src/data/useLiveFeed.ts`:
-
-```ts
-import { useEffect, useState } from "react";
-import { Envelope, type Forecast, type Price, type Signals, type Tick } from "./schema";
-
-type Live = {
-  connected: boolean; ticks: Tick[];
-  forecast?: Forecast; history?: Price; signals?: Signals;
-};
-
-function reduce(s: Live, m: Envelope): Live {
-  switch (m.type) {
-    case "tick": return { ...s, ticks: [...s.ticks.slice(-999), m.data] };
-    case "forecast": return { ...s, forecast: m.data };
-    case "history": return { ...s, history: m.data };
-    case "signals": return { ...s, signals: m.data };
-  }
-}
-
-export function useLiveFeed(url: string): Live {
-  const [live, setLive] = useState<Live>({ connected: false, ticks: [] });
-  useEffect(() => {
-    let ws: WebSocket, timer: number, delay = 1000, stopped = false;
-    const connect = () => {
-      ws = new WebSocket(url);
-      ws.onopen = () => { delay = 1000; setLive((s) => ({ ...s, connected: true })); };
-      ws.onmessage = (e) => {
-        const msg = Envelope.safeParse(JSON.parse(e.data));
-        if (msg.success) setLive((s) => reduce(s, msg.data));
-      };
-      ws.onclose = () => {
-        setLive((s) => ({ ...s, connected: false }));
-        if (stopped) return;
-        timer = window.setTimeout(connect, delay + Math.random() * 500);
-        delay = Math.min(delay * 2, 30_000);
-      };
-    };
-    connect();
-    return () => { stopped = true; clearTimeout(timer); ws.close(); };
-  }, [url]);
-  return live;
-}
-```
+**Running it locally:** `npm run live` starts the relay (`wrangler dev`, local storage in `.wrangler/`), uploads sample reports to its local R2 bucket (again every hour), starts a stand-in publisher (`scripts/live/`) and serves the site in live mode on port 5173. The stand-in publisher sends made-up messages on the real cadence: a forecast every second, a tick every 10 seconds, signals every minute and history every 5 minutes. The site asks for `/live` and `/reports/` on its own address, as it will when deployed; the dev server passes them to the relay. A normal `npm run dev` still runs on the sample files.
 
 ## 7. Key logic
 
@@ -361,7 +303,7 @@ export function deriveStatus(f: Forecast, now: number): Status {
 | stale, halted, off | Grey out or hide the forecast and say when it was last updated |
 | waiting | "Waiting for the next event" |
 
-Treat a disconnected socket as stale too. A visitor's clock may be wrong, so estimate the offset from `generatedAt` on arriving messages and use the corrected time.
+Treat a disconnected socket as stale too. A visitor's clock may be wrong, so estimate the offset from `generatedAt` on arriving messages and use the corrected time. (Both built in milestone 5; see "The live feed".)
 
 ## 8. Components
 
@@ -451,7 +393,34 @@ Fixtures to create: normal, stale, halted, settling, no trades, long losing stre
 
 Start with 1, then 3. The chart is the hardest part and will test whether the data contract is right.
 
-**Progress (December 28, 2026):** milestones 1 to 4 are done on sample data. Every section of the page is built; what remains is the live data (milestones 5 to 7).
+**Progress (December 28, 2026):** milestones 1 to 5 are done on sample data, and the local half of 6. Every section of the page is built and the live path works end to end on this computer; what remains is deploying it (6) and the real publishers (7).
+
+- **Worker, live hook, status states (5):**
+  - **Relay:** checks every message against the contract and passes it to every visitor, keeps the last state through restarts, and serves the two report files.
+  - **Page:** reconnects by itself, spots dead connections, corrects a visitor's wrong clock, and says which problem it has: reconnecting, no network, or feed unavailable.
+  - **Locally:** `npm run live` runs it all. Checked in real browsers on December 28:
+    - two windows showed the same price and updated together;
+    - an hour settled live: "Settling" for the final minute, then the next hour's forecast and the signal log moved on;
+    - a window that went offline said "No network" and recovered on its own;
+    - with the relay restarted and no publisher, a new visitor saw the last state marked "Delayed";
+    - with the relay stopped, the page said "Reconnecting", then went back to "Live" by itself when it returned.
+  - **Tests:** 274 pass. The relay's own tests run the real Workers runtime over real sockets:
+    - a wrong token is refused;
+    - visitors can't send anything;
+    - bad messages are dropped;
+    - Kalshi fields are withheld by default;
+    - a new visitor gets the latest state;
+    - the last state survives a restart.
+- **Tests and private preview (6), the local half done December 28:**
+  - **One address:** one Worker serves the built page (Workers static assets) and runs the relay. `/live`, `/publish` and `/reports/*` go to the relay; everything else is a file of the page. Only a live build can land in `dist/`, the folder Cloudflare uploads; the sample build goes to `dist-sample/`. The sample files aren't uploaded.
+  - **Headers:** the page's files carry a strict security policy (`public/_headers`): only the site's own files, and the one inline theme script named by its hash. They are also marked noindex, can't be framed, and send no referrer. The relay marks its own answers noindex too.
+  - **Browser tests (`npm run e2e`, 31 tests, about 40 s):**
+    - every sample state at 390 and 1440 px, with no console errors and nothing wider than the screen;
+    - the theme switch surviving a reload, and keyboard use of the chart and the slider;
+    - the live build as Cloudflare serves it: two visitors see the same messages, nothing breaks the security policy, and "Delayed" shows when the publisher stops and clears when it returns.
+  - **CI:** `.github/workflows/dashboard.yml` runs the checks, both builds and the browser tests on every push that touches the dashboard. It holds no Cloudflare credentials; deploying is manual.
+  - **The login:** Cloudflare Access on the workers.dev address, allowing only your email. Per-version preview addresses are turned off, so there's no second way in. The publisher passes Access with a service token (the `Service Auth` policy action) and still needs the relay's own token. `npm run preview:check` confirms both from outside.
+  - **Left to do (needs your Cloudflare account):** the setup steps in the dashboard README under "The private preview", then deploy and run the check. The Workers Free plan covers the preview. R2 and Zero Trust ask for payment details even on their free plans.
 
 - **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
 - **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.
