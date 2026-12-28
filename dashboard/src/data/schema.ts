@@ -163,7 +163,7 @@ export const Calibration = z
 
 export const Tick = z.strictObject({
   at: time,
-  price: usd, // CoinGecko's market-wide price, not the settlement index
+  price: usd, // the middle of three exchanges' prices, not the settlement index
   change24hPct: z.number().nullable(),
 });
 

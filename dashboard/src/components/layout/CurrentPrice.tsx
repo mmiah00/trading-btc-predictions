@@ -5,8 +5,9 @@ import styles from "./Readout.module.css";
 
 const DELAYED_MS = 60_000;
 
-// CoinGecko's market-wide price. It is not the settlement index the model
-// targets, so it can differ slightly from the center of the forecast.
+// The middle of three exchanges' prices (Kraken, Gemini, Bitstamp). It is not
+// the settlement index the model targets, so it can differ slightly from the
+// center of the forecast.
 export function CurrentPrice({ tick, now, sample }: { tick?: Tick; now: number; sample: boolean }) {
   if (!tick)
     return (
@@ -29,7 +30,7 @@ export function CurrentPrice({ tick, now, sample }: { tick?: Tick; now: number; 
       )}
       <small className={styles.note}>
         {delayed ? "Price delayed. " : ""}Updated {ago(age)}.{" "}
-        {sample ? "Sample price, made up for design." : <a href="https://www.coingecko.com/en/api">Data provided by CoinGecko</a>}
+        {sample ? "Sample price, made up for design." : "Middle of Kraken, Gemini and Bitstamp prices."}
       </small>
     </Panel>
   );

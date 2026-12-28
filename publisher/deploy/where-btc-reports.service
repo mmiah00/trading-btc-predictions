@@ -1,0 +1,18 @@
+[Unit]
+Description=Where BTC reports: paper record, settled signals, daily calibration (uploads to the dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+WorkingDirectory=/home/azureuser/paper
+EnvironmentFile=/home/azureuser/publisher/publisher.env
+ExecStartPre=/bin/sh -c 'while systemctl is-active --quiet kalshi-paper.service; do sleep 2; done'
+ExecStart=/usr/bin/Rscript publisher/reports.R
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=300M
+MemorySwapMax=300M
+OOMScoreAdjust=900
+TimeoutStartSec=300

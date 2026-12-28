@@ -1,0 +1,24 @@
+[Unit]
+Description=Where BTC live publisher (sends the dashboard its messages; only reads the recorder's files)
+After=network-online.target kalshi-recorder.service
+Wants=network-online.target
+
+[Service]
+User=azureuser
+EnvironmentFile=/home/azureuser/publisher/publisher.env
+ExecStart=/home/azureuser/publisher/where_btc_publisher --data /home/azureuser/recorder/data/raw --state /home/azureuser/paper/data/publisher
+Restart=always
+RestartSec=10
+# The recorder comes first: lower priority, capped memory, and stopped before it if memory runs out.
+Nice=10
+MemoryMax=100M
+MemorySwapMax=100M
+OOMScoreAdjust=800
+# It writes nothing, so it gets a read-only view of the system.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@
 //
 // Cadence, as the real publisher will send:
 //   forecast  every second
-//   tick      every 10 seconds (CoinGecko's limit)
+//   tick      every 10 seconds
 //   signals   every minute; an hour's signals appear once it settles
 //   history   every 5 minutes (24 hours in 5-minute steps)
 import { Envelope, type Forecast, type Signal } from "../../src/data/schema.ts";
@@ -64,7 +64,7 @@ export class Sim {
   }
 
   tick(now: number) {
-    // CoinGecko's market-wide price differs a little from the settlement index.
+    // The exchanges' price differs a little from the settlement index.
     const price = cents(this.priceAt(now) * (1 + 0.00008 * this.gauss()));
     const dayAgo = this.priceAt(now - 24 * HOUR);
     return { at: iso(now), price, change24hPct: Math.round((price / dayAgo - 1) * 10_000) / 100 };

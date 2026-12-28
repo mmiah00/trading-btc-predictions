@@ -234,6 +234,30 @@ describe("report files", () => {
     expect((await server.fetch("/reports/calibration.json")).status).toBe(404); // not uploaded yet
     expect((await server.fetch("/reports/portfolio.json", { method: "POST", body: "{}" })).status).toBe(405);
   });
+
+  it("takes a report from R only with the token, and only if it passes the data contract", async () => {
+    const good = readFileSync(new URL("../public/fixtures/normal/calibration.json", import.meta.url), "utf8");
+    const put = (body: string, token = TOKEN, name = "calibration.json") =>
+      server.fetch(`/reports/${name}`, { method: "PUT", body, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } });
+
+    expect((await put(good, "wrong-token-0123456789abcdef0123456789")).status).toBe(403);
+    const broken = await put("{ not json");
+    expect(broken.status).toBe(400);
+    expect(await broken.text()).toBe("not valid JSON");
+    const extra = await put(JSON.stringify({ ...JSON.parse(good), ask: 0.57 })); // a stray Kalshi field
+    expect(extra.status).toBe(400);
+    expect(await extra.text()).toMatch(/^fails the data contract/);
+    const wrongKind = await put(good, TOKEN, "portfolio.json"); // a calibration file is not a portfolio
+    expect(wrongKind.status).toBe(400);
+    expect((await put(good, TOKEN, "secret.json")).status).toBe(404);
+    expect((await server.fetch("/reports/calibration.json")).status).toBe(404); // nothing bad was saved
+
+    const saved = await put(good);
+    expect(saved.status).toBe(200);
+    const res = await server.fetch("/reports/calibration.json");
+    expect(res.headers.get("content-type")).toMatch(/application\/json/);
+    expect(await res.text()).toBe(good); // exactly as sent
+  });
 });
 
 type R2BucketLike = { put(key: string, value: string): Promise<unknown> };

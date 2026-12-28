@@ -9,7 +9,7 @@ A read-only, single-page **live** site showing what you built and how it has per
 | What | How fresh |
 |---|---|
 | Forecast fan, dots, countdown, status | every second |
-| BTC price | about every 10 seconds (CoinGecko's WebSocket limit) |
+| BTC price | every 10 seconds |
 | Settled signals | as soon as the hour settles |
 | Portfolio | a few minutes after every hourly settlement |
 | Calibration | once a day |
@@ -33,31 +33,31 @@ You can build everything against sample data while waiting. Keep any deployed pr
 | Item | Needed answer | If the answer is no |
 |---|---|---|
 | Kalshi | Written approval to publish your results, strike levels and settlement values | Drop the restricted fields; if nothing is approved, keep the site private |
-| CoinGecko | Which plan covers this site, including serving a cached price file | Remove the price line or license another source |
+| Exchanges | Kraken's, Gemini's and Bitstamp's terms allow showing a price made from their public quotes | Remove the price line or license another source |
 | Model inputs | Permission to publish numbers derived from your BTC feeds (exchange or BRTI terms) | No public forecast fan or dots |
 | Lawyer | Whether a live public forecast counts as trading advice; disclaimer wording | Show forecasts only after settlement |
 
 ## 3. Architecture
 
 ```
-C++ engine ──► local snapshot + logs              (no inbound web access)
+recorder files + paper trading log                (no inbound web access)
                      │
-                     ├──► C++ live publisher ◄── CoinGecko WebSocket (price)
-                     │          │  one outbound WebSocket
-                     │          ▼
-                     │    Cloudflare Worker + Durable Object
-                     │          │  WebSocket push
-                     │          ▼
-                     │    React app in each visitor's browser
-                     │          ▲
-                     └──► R reports ──► JSON files in Cloudflare R2
+                     ├──► forecast.R (every 5 min) ──► C++ live publisher
+                     │                                     │  one outbound WebSocket
+                     │                                     ▼
+                     │                     Cloudflare Worker + Durable Object
+                     │                                     │  WebSocket push
+                     │                                     ▼
+                     │                     React app in each visitor's browser
+                     │                                     ▲
+                     └──► reports.R ──► Worker upload ──► JSON files in Cloudflare R2
 ```
 
 Three rules:
 
 1. **The browser does no model math.** Probabilities, quantiles and statistics come from your pricing core and R. The page only draws and interpolates.
 2. **Redaction happens before publishing.** Anything sent to a browser is public, even if the page never displays it.
-3. **No secrets in the front end.** Anything built into React can be read by a visitor, including `VITE_` variables. The CoinGecko key and publish token stay on your side.
+3. **No secrets in the front end.** Anything built into React can be read by a visitor, including `VITE_` variables. The publish token and the Access service token stay on your side.
 
 ## 4. Stack
 
@@ -312,7 +312,7 @@ Treat a disconnected socket as stale too. A visitor's clock may be wrong, so est
 - **Signal markers** are focusable, have text labels, and use shape and fill as well as color.
 - **State** stays local: book tab, history range, level. No state library is needed.
 - **Empty states** matter. The live tab has no data until you trade real money, so show "No live trades yet" and not a row of zeros.
-- **Price resolution:** backfill from CoinGecko's one-day data (5-minute steps), then append live ticks. The older part of the line will look smoother than the newest part.
+- **Price resolution:** the 24-hour line is the settlement index in 5-minute steps, from the recorder's files; live ticks are appended to it. The older part of the line will look smoother than the newest part.
 - **Redraw cost:** the forecast changes every second, so memoize the history line.
 
 ### Current price
@@ -337,7 +337,7 @@ export function CurrentPrice({ tick, now }: { tick?: Tick; now: number }) {
       )}
       <small>
         {age > 60 ? "Price delayed. " : ""}Updated {age} s ago.{" "}
-        <a href="https://www.coingecko.com/en/api">Data provided by CoinGecko</a>
+        Middle of Kraken, Gemini and Bitstamp prices.
       </small>
     </section>
   );
@@ -346,21 +346,36 @@ export function CurrentPrice({ tick, now }: { tick?: Tick; now: number }) {
 
 - Pass `live.ticks.at(-1)` and a clock that advances every second.
 - Grey out the price when it is delayed.
-- This is CoinGecko's market-wide price, not the settlement index your model targets. Say so in "How it works". It can differ slightly from the center of the forecast.
+- This is the middle of three exchanges' prices, not the settlement index your model targets. Say so in "How it works". It can differ slightly from the center of the forecast.
 
 ## 9. Publishers
 
-**Live publisher (C++).** Reuse the recorder's WebSocket code and call the pricing core directly. It reads the engine snapshot, computes quantiles and fan bands, holds the CoinGecko socket and sends messages to the Worker. It never shares a process with the engine, so a dashboard fault can't affect trading.
+Both run on the server beside the recorder and paper trading (`publisher/README.md`). Neither shares a process with trading, and neither can be reached from outside: they only connect out.
 
-**Reports (R).** Portfolio and calibration from the Parquet logs, clustered by event, uploaded with a credential that can write only to the public bucket. The portfolio is rebuilt a few minutes after every hourly settlement and counts only settled events, so it never shows an open position. Its `settledThrough` names the last settlement included, and today's day stays open until the 11 PM ET settlement. The page re-checks every 3 minutes and says "Update late" when the file is more than 90 minutes old. Calibration runs once a day, after the New York day ends.
+**Live publisher (C++, `publisher/live/`).** Follows the recorder's files as they are written:
+- the relayed index (the forecast's center, the settlement prints, the 24-hour line);
+- Kraken's, Gemini's and Bitstamp's best quotes (the page's price).
+
+The model's forecast comes from `publisher/forecast.R`, which runs paper trading's model every 5 minutes. Between runs the publisher carries it forward second by second with the pricing core, including the settlement average in the final minute. It sends:
+- the forecast every second;
+- the price every 10 seconds;
+- the 24-hour line every 5 minutes;
+- the settled signals every minute;
+- everything again on every reconnection.
+
+**Reports (R, `publisher/reports.R`).** Built from paper trading's log and Kalshi's settlement values, and uploaded with a `PUT` to the Worker. The Worker checks each file against the contract before saving it to R2, using the same publish token as the live feed, so no Cloudflare credential sits on the server. Timing:
+- the portfolio is rebuilt at :06 and :21 past every hour;
+- it counts only settled events, so it never shows an open position. Its `settledThrough` names the last settlement included, and today's day stays open until the 11 PM ET settlement;
+- the page re-checks every 3 minutes and says "Update late" when the file is more than 90 minutes old;
+- calibration runs once a day, after the New York day ends, on the forecasts `forecast.R` logged.
 
 Rules for both:
 
 - Publish only model-only (Layer 1) probabilities. The blend contains Kalshi prices.
 - Publish a signal only after its event has settled, and a day's result only after the day ends.
-- If validation fails, send nothing and alert yourself. The page will show "stale".
+- If validation fails, nothing is saved or relayed, and the page shows "stale". The publisher logs the Worker's reason.
 
-**Price cost.** CoinGecko's WebSocket needs a paid plan (Basic: $35 monthly, or $29 a month billed yearly) and is labelled beta. At 0.1 credit per update and one update every 10 seconds, a month is about 26,000 of the 100,000 credits. If the socket drops, poll once a minute until it returns. Your visitor count doesn't change this usage.
+**Price source.** The exchange feeds the recorder already streams (Choice 4 in Section 14), so there is no extra cost and no extra connection.
 
 ## 10. Testing
 
@@ -393,7 +408,7 @@ Fixtures to create: normal, stale, halted, settling, no trades, long losing stre
 
 Start with 1, then 3. The chart is the hardest part and will test whether the data contract is right.
 
-**Progress (December 28, 2026):** milestones 1 to 5 are done on sample data, and the local half of 6. Every section of the page is built and the live path works end to end on this computer; what remains is deploying it (6) and the real publishers (7).
+**Progress (December 28, 2026):** milestones 1 to 7 are done. The private preview is online behind its login and shows real data: the live forecast, the exchanges' price and the paper record, from the publishers on the server. Next is milestone 8, two weeks of private running on real data.
 
 - **Worker, live hook, status states (5):**
   - **Relay:** checks every message against the contract and passes it to every visitor, keeps the last state through restarts, and serves the two report files.
@@ -422,6 +437,27 @@ Start with 1, then 3. The chart is the hardest part and will test whether the da
   - **The login:** Cloudflare Access on all of the Worker's traffic, allowing only members of the Cloudflare account. Per-version preview addresses are turned off, so there's no second way in. The publisher passes Access with a service token (the `Service Auth` policy action) and still needs the relay's own token. `npm run preview:check` confirms both from outside.
   - **Online (December 28):** deployed to the account's workers.dev address (in `.preview.env`), with the `where-btc-reports` bucket and the publish token set. 19 files uploaded, no sample fixtures. `npm run preview:check` passed: without a login, `/`, `/live`, `/reports/portfolio.json` and `/publish` all go to the Cloudflare login page. The Workers Free plan covers it.
   - **The publisher's pass:** service token `where-btc-publisher` (expires December 28, 2027; renew it before then), with a Service Auth policy on the Worker's Access application. Its ID and secret are in `.preview.env`. The check passed with it: Access lets the token through, and `/publish` still refuses it without the relay's token. Milestone 7's publisher sends the same two headers.
+- **C++ live publisher and R reports (7), done December 28:** see Section 9 and `publisher/README.md`.
+  - **Online (December 28):** installed on the server with `publisher/deploy/deploy.sh`, after redeploying the Worker. A visitor's view through the login, checked against the contract, showed:
+    - the live forecast for the next settlement (model 6, "ok");
+    - the exchanges' price every 10 seconds;
+    - the past 24 hours of the index;
+    - 7 settled signals, with levels and settlement values withheld;
+    - the paper record (6 events, +$1.16).
+    
+    The publisher uses about 32 MB, and the recorder kept running throughout. The Workers Free plan still covers it: the relay is awake all day (about 11,100 of 13,000 GB-s a day), the publisher's messages count as about 4,800 of 100,000 daily requests, and the relay writes to storage about 19,000 times a day (of 100,000).
+  - **Price source:** the exchange feeds the recorder already streams (Choice 4). The page credits Kraken, Gemini and Bitstamp instead of CoinGecko.
+  - **Reports upload through the Worker:** `PUT /reports/portfolio.json` and `/reports/calibration.json` with the publish token. A file that isn't JSON or fails the contract gets a 400 with the reason, a wrong token a 403, and nothing is saved.
+  - **The engine snapshot is replaced by paper trading** for now: the forecast is the same model paper trading uses, and the record is its log from model version 6 on. Real-money results will join when the engine trades.
+  - **Tests:** 178 C++ checks (also clean under the address and undefined-behavior sanitizers), 8 R test groups, and 278 dashboard tests.
+    - The C++ checks cover: following a file as it is written, rotation, crashed and unreadable files, replays keeping their own clock; the parsers on real recorder lines; the forecast's width against R's; narrowing in the final minute; carrying over into the next hour; and the off, settling and halted states.
+  - **Real data:**
+    - A 10-minute replay of December 27's files gave 673 messages, all passing the contract (`node scripts/check-publisher.ts messages`). The forecast was off until R's 15:05:25 run, then live, with a width of $266.08 against R's $267.11 for 25 seconds earlier.
+    - The reports on the server's paper log passed too.
+    - Through the local relay:
+      - a viewer received everything;
+      - R's upload was saved and served back unchanged, and a bad file and a wrong token were refused;
+      - with the relay stopped and restarted, the publisher tried again after 1, 2, 4 and 8 seconds, then reconnected and sent the full state.
 
 - **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
 - **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.
@@ -449,4 +485,4 @@ Logged as **Decision 77** in `docs/COMPLETE-PLAN.md` (December 28, 2026): the da
 1. Show results in dollars, or as a percentage of bankroll (which hides account size)?
 2. Show the live forecast publicly, or only after settlement?
 3. Domain name, and whether the site mentions Kalshi by name (ask them).
-4. Where the page's Bitcoin price comes from: CoinGecko, or the exchange feeds the recorder already streams (Coinbase, Kraken, Bitstamp, Gemini). The exchange feeds need no new source and sit closer to the settlement index; check each exchange's terms for showing its prices on a public site. Decide before milestone 7.
+4. ~~Where the page's Bitcoin price comes from.~~ Decided December 28, 2026: the exchange feeds the recorder already streams (the middle of Kraken's, Gemini's and Bitstamp's quotes). Check each exchange's terms before going public (Section 2).

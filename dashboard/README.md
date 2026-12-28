@@ -54,8 +54,9 @@ The site online, behind a login only you can pass (milestone 6). One Cloudflare 
 9. **Check:** `npm run preview:check` must end with "The preview is behind its login". Until step 8 is done, it skips the publisher's checks.
 
 **To watch it live:**
-- Run `npm run preview:reports` once to upload sample reports.
-- Run `npm run preview:publish` while the page is open. When you stop it with Ctrl-C, the page says "Delayed".
+- **Real data:** `../publisher/deploy/deploy.sh <server ip>` installs the real publishers on the server (`../publisher/README.md`). They read this file's four settings.
+- **Sample data:** run `npm run preview:reports` once to upload sample reports, and `npm run preview:publish` while the page is open. When you stop it with Ctrl-C, the page says "Delayed".
+  - Use these only while the real publishers aren't running, or they replace real data with made-up data until the next real update.
 
 **To update the site:** run `npm run deploy` again.
 
@@ -87,9 +88,10 @@ The site online, behind a login only you can pass (milestone 6). One Cloudflare 
 | `src/data/feed.ts`, `useLiveFeed.ts` | The live connection: reconnects with growing waits, spots dead connections with a ping, corrects a visitor's wrong clock. |
 | `src/data/useReport.ts`, `useSample.ts` | Load the report files (portfolio every 3 minutes, calibration hourly) and the sample states. |
 | `src/App.tsx`, `src/Page.tsx` | `App` picks the source (sample files, or the live relay when built with `VITE_FEED=live`); `Page` draws the page from it. |
-| `worker/` | The relay (`index.ts`, configured in `wrangler.jsonc`): checks every publisher message against the contract, passes it to every visitor, keeps the last state through restarts, serves the report files. `relay.ts` holds the checks. |
+| `worker/` | The relay (`index.ts`, configured in `wrangler.jsonc`): checks every publisher message against the contract, passes it to every visitor, keeps the last state through restarts, serves the report files and saves new ones from the R reports (`PUT`, with the publish token). `relay.ts` holds the checks. |
 | `scripts/live/` | `npm run live`: the stand-in publisher (`sim.ts`, `publish.ts`), sample reports (`reports.ts`) and the launcher (`run.ts`). |
 | `scripts/preview/` | The private preview's publish token (`token.ts`) and login check (`check.ts`). |
+| `scripts/check-publisher.ts` | Checks the real publishers' output against the contract: `node scripts/check-publisher.ts messages FILE` (one message per line), or `portfolio`, `calibration`, `signals`. |
 | `public/_headers` | The page's security headers on Cloudflare. Its policy names the one inline script by hash; a test says when to update it. |
 | `e2e/` | Browser tests: every sample state at two widths, themes, keyboard, and the live site as Cloudflare serves it. |
 | `../.github/workflows/dashboard.yml` | Runs `check`, both builds and the browser tests on GitHub for every push that touches the dashboard. |

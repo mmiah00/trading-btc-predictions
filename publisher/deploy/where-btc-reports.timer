@@ -1,0 +1,10 @@
+[Unit]
+Description=Where BTC reports (after each settlement, and again later in case Kalshi was slow to post it)
+
+[Timer]
+OnCalendar=*:06:10
+OnCalendar=*:21:10
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -3,14 +3,16 @@
 //
 //   /publish   WebSocket for the live publisher. Needs the PUBLISH_TOKEN secret.
 //   /live      WebSocket for visitors. Listen-only: anything a visitor sends is ignored.
-//   /reports/portfolio.json, /reports/calibration.json   R's report files, read from R2.
+//   /reports/portfolio.json, /reports/calibration.json   R's report files, read from R2. R's reports job
+//              uploads them here with PUT and the PUBLISH_TOKEN; each is checked before it is saved.
 //
 // Each publisher message is checked against the data contract and relayed to
 // every visitor; one that fails is dropped and the publisher is told why. A new
 // visitor gets the Worker's clock, then the latest of each kind of message.
 // The trading engine is never reachable from here: the publisher connects out.
 import { DurableObject } from "cloudflare:workers";
-import { accept, addTick, clockMessage, type Accepted, type Kind } from "./relay.ts";
+import { reportFiles } from "../src/data/schema.ts";
+import { accept, addTick, clockMessage, contractError, type Accepted, type Kind } from "./relay.ts";
 
 export interface Env {
   FEED: DurableObjectNamespace<LiveFeed>;
@@ -20,7 +22,8 @@ export interface Env {
   KALSHI_FIELDS?: string;
 }
 
-const REPORT_NAMES = new Set(["portfolio.json", "calibration.json"]);
+const REPORTS = { "portfolio.json": reportFiles.portfolio, "calibration.json": reportFiles.calibration } as const;
+const MAX_REPORT_BYTES = 1024 * 1024; // a year of daily results is about 30 KB
 const MIN_TOKEN_LENGTH = 32;
 // Storage writes are limited, and the forecast comes every second. A new
 // visitor after a restart gets a forecast at most this old, marked delayed.
@@ -56,8 +59,9 @@ async function authorized(req: Request, token: string | undefined): Promise<bool
 }
 
 async function report(req: Request, env: Env, name: string): Promise<Response> {
-  if (!REPORT_NAMES.has(name)) return text("Not found", 404);
-  if (req.method !== "GET" && req.method !== "HEAD") return text("Method not allowed", 405, { Allow: "GET, HEAD" });
+  if (!Object.hasOwn(REPORTS, name)) return text("Not found", 404);
+  if (req.method === "PUT") return upload(req, env, name as keyof typeof REPORTS);
+  if (req.method !== "GET" && req.method !== "HEAD") return text("Method not allowed", 405, { Allow: "GET, HEAD, PUT" });
   const object = await env.REPORTS.get(name, { onlyIf: req.headers });
   if (!object) return text("Not found", 404);
   const headers = {
@@ -68,6 +72,24 @@ async function report(req: Request, env: Env, name: string): Promise<Response> {
   };
   if (!("body" in object)) return new Response(null, { status: 304, headers }); // unchanged since the visitor's copy
   return new Response(req.method === "HEAD" ? null : object.body, { headers });
+}
+
+// R's reports job replaces a report. Only a file that passes the data contract is saved, exactly as sent, so a bad
+// file never reaches visitors; the reply says what was wrong.
+async function upload(req: Request, env: Env, name: keyof typeof REPORTS): Promise<Response> {
+  if (!(await authorized(req, env.PUBLISH_TOKEN))) return text("Forbidden", 403);
+  const body = await req.text();
+  if (body.length > MAX_REPORT_BYTES) return text(`report is over ${MAX_REPORT_BYTES} bytes`, 413);
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return text("not valid JSON", 400);
+  }
+  const parsed = REPORTS[name].safeParse(json);
+  if (!parsed.success) return text(contractError(parsed.error), 400);
+  await env.REPORTS.put(name, body, { httpMetadata: { contentType: "application/json; charset=utf-8" } });
+  return text("Saved", 200);
 }
 
 type Kept = Exclude<Kind, "tick">;

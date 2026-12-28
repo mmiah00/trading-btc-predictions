@@ -2,6 +2,7 @@
 // types so it can be tested on its own. A message is relayed only if it passes
 // the data contract; it is re-serialized from the checked copy, so visitors get
 // exactly what was checked and nothing else.
+import type { z } from "zod";
 import { Envelope } from "../src/data/schema.ts";
 
 export const MAX_MESSAGE_BYTES = 512 * 1024; // the 24-hour history is about 10 KB
@@ -29,11 +30,7 @@ export function accept(raw: string | ArrayBuffer, showKalshi: boolean): Accepted
     return { ok: false, reason: "not valid JSON" };
   }
   const parsed = Envelope.safeParse(json);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const where = issue?.path.length ? `${issue.path.join(".")}: ` : "";
-    return { ok: false, reason: `fails the data contract: ${where}${issue?.message ?? "invalid"}` };
-  }
+  if (!parsed.success) return { ok: false, reason: contractError(parsed.error) };
   const message = redact(parsed.data, showKalshi);
   return { ok: true, type: message.type, text: JSON.stringify(message), message };
 }
@@ -47,4 +44,11 @@ export function addTick(ticks: readonly string[], m: Extract<Envelope, { type: "
   const last = ticks.at(-1);
   if (last && Date.parse((JSON.parse(last) as typeof m).data.at) >= Date.parse(m.data.at)) return null;
   return [...ticks, text].slice(-MAX_TICKS);
+}
+
+// The first problem with something that failed the data contract, said so the sender can find it.
+export function contractError(error: z.ZodError): string {
+  const issue = error.issues[0];
+  const where = issue?.path.length ? `${issue.path.join(".")}: ` : "";
+  return `fails the data contract: ${where}${issue?.message ?? "invalid"}`;
 }

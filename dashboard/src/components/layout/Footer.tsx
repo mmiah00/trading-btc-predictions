@@ -10,7 +10,7 @@ export function Footer({ sample }: { sample: boolean }) {
       <p className={styles.small}>
         {sample
           ? "Every number on this page is sample data made up for design."
-          : <>Bitcoin price: <a href="https://www.coingecko.com/en/api">data provided by CoinGecko</a>.</>}
+          : "Bitcoin price: the middle of Kraken's, Gemini's and Bitstamp's prices. The forecast is centered on the settlement index, which can differ slightly."}
       </p>
     </footer>
   );

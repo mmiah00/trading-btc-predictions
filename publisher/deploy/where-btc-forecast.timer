@@ -1,0 +1,9 @@
+[Unit]
+Description=Where BTC model forecast (every 5 minutes, after each minute's candles are in)
+
+[Timer]
+OnCalendar=*:00/5:25
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
