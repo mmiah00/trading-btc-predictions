@@ -1,0 +1,52 @@
+.box {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--radius) - 6px);
+  border: 1px dashed var(--line);
+  background: color-mix(in oklab, var(--panel-strong) 55%, transparent);
+}
+
+/* a slow liquid sheen sweeping across */
+.box::before {
+  content: "";
+  position: absolute;
+  inset: -50% -20%;
+  background: linear-gradient(
+    105deg,
+    transparent 35%,
+    color-mix(in oklab, var(--metal-hi) 55%, transparent) 46%,
+    color-mix(in oklab, var(--metal-hi) 18%, transparent) 50%,
+    transparent 62%
+  );
+  transform: translateX(-60%);
+  animation: sheen 5.5s var(--ease) infinite;
+  pointer-events: none;
+}
+
+@keyframes sheen {
+  0% { transform: translateX(-60%); }
+  60%, 100% { transform: translateX(60%); }
+}
+
+.text {
+  position: relative;
+  padding: 24px;
+  text-align: center;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+
+.what {
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.data {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+  max-width: 60ch;
+}

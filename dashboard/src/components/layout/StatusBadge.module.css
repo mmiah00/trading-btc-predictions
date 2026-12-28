@@ -1,0 +1,52 @@
+.badge {
+  --tone: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 14px 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.badge[data-status="live"],
+.badge[data-status="settling"] { --tone: var(--up); }
+.badge[data-status="stale"],
+.badge[data-status="waiting"] { --tone: var(--warn); }
+.badge[data-status="halted"] { --tone: var(--down); }
+.badge[data-status="connecting"] .dot { animation: pulse 1.2s var(--ease) infinite; }
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 0 0 color-mix(in oklab, var(--tone) 60%, transparent);
+}
+
+.badge[data-status="live"] .dot {
+  animation: pulse 2.4s var(--ease) infinite;
+}
+
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--tone) 55%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 9px transparent; }
+}
+
+.detail {
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+.detail::before {
+  content: "·";
+  margin-right: 9px;
+}

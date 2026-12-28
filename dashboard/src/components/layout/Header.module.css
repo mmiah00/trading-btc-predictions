@@ -1,0 +1,102 @@
+.hero {
+  min-height: min(100svh, 980px);
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 32px;
+  padding: 22px 0 8px;
+}
+
+.tag {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  color: var(--ink-soft);
+}
+
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.intro {
+  position: relative;
+  align-self: center;
+  display: grid;
+  gap: 22px;
+}
+
+/* a soft pool of calm behind the headline so it reads over the metal */
+.intro::before {
+  content: "";
+  position: absolute;
+  inset: -18% -30% -22% -22%;
+  z-index: -1;
+  background: radial-gradient(closest-side, var(--scrim), transparent);
+  filter: blur(30px);
+  pointer-events: none;
+}
+
+.title {
+  display: grid;
+  font-size: clamp(3rem, 9.5vw, 7.6rem);
+  font-weight: 640;
+  letter-spacing: -0.055em;
+  line-height: 0.92;
+}
+
+/* chrome lettering that slowly flows */
+.title span {
+  width: fit-content;
+  padding-bottom: 0.06em;
+  background: var(--chrome);
+  background-size: 260% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: flow 16s ease-in-out infinite alternate;
+}
+
+.title span:nth-child(2) {
+  animation-delay: -6s;
+}
+
+@keyframes flow {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+
+.lede {
+  font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+  color: var(--ink-soft);
+  max-width: 46ch;
+}
+
+.sample {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  width: fit-content;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--warn) 55%, transparent);
+  background: color-mix(in oklab, var(--panel-strong) 80%, transparent);
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.sample :global(.label) {
+  color: var(--warn);
+}
+
+.readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}

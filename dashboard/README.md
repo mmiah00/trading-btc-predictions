@@ -1,0 +1,46 @@
+# Dashboard
+
+The public record of the trading system: a React + TypeScript site, built from `../dashboard-build-plan.md` (Decision 77). It runs on **sample data** for now; every file says `isSample: true`, and the page says so at the top.
+
+## Run it
+
+```bash
+cd dashboard
+npm install        # first time only
+npm run dev        # then open http://localhost:5173
+```
+
+The pill at the bottom right switches between sample page states (normal, final minute, between hours, delayed, halted, off, no live trades, losing streak, Kalshi fields removed). You can also link to one directly, for example `http://localhost:5173/?state=stale`.
+
+Needs Node 22.12 or newer (`.nvmrc` says 26). If `node --version` shows 20, run `nvm use`.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `npm run dev` | Local site that reloads as files change |
+| `npm run check` | Type check, lint and all tests; run before committing |
+| `npm test` | Tests only |
+| `npm run fixtures` | Regenerates the sample data in `public/fixtures/` after editing `scripts/fixtures.ts` |
+| `npm run schema` | Re-exports the daily files' JSON Schema to `../publisher/reports/schema/` for R |
+| `npm run build` | Production build in `dist/` |
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `src/data/schema.ts` | The data contract. Everything a visitor receives must pass it; unknown fields are rejected. |
+| `src/data/live.ts` | Turns socket messages into page state. The live feed (milestone 5) and the sample replay share it. |
+| `src/data/useReport.ts`, `useSample.ts` | Load the daily files and the sample states. |
+| `src/lib/` | Status rules (`status.ts`), formatting (`format.ts`), the page clock. |
+| `src/components/background/` | The liquid-metal WebGL background. Its look is set by the constants at the top of `shader.ts`. |
+| `src/components/` | Page parts: `layout/`, `market/`, `shared/` (glass panel, numbered section, placeholder), `dev/`. |
+| `scripts/fixtures.ts` | The seeded sample-data generator. Levels follow the paper-trading log. |
+| `public/fixtures/<state>/` | `live.json` (socket messages a new visitor gets), `portfolio.json`, `calibration.json`. |
+
+## Rules carried from the plan
+
+- The browser does no model math. It only reads the quantiles and summaries it is sent.
+- Only settled signals and finished days are published. The schema rejects anything earlier.
+- No secrets in this folder. Anything here can be read by a visitor.
+- Search engines are told to stay away (`noindex`) until the public launch.

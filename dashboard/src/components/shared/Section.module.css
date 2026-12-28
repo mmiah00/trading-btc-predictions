@@ -1,0 +1,64 @@
+.section {
+  margin-top: clamp(64px, 10vw, 128px);
+}
+
+/* Each child flows in on its own. Fading or blurring the section itself would
+   stop its glass panels from blurring the metal behind them, so only the
+   children move, and only the text is blurred. */
+.section > * {
+  opacity: 0;
+  transform: translateY(26px);
+  transition:
+    opacity 1s var(--ease),
+    transform 1.2s var(--ease),
+    filter 1s var(--ease);
+}
+
+.section > :nth-child(2) { transition-delay: 90ms; }
+.section > :nth-child(3) { transition-delay: 180ms; }
+.section > :nth-child(n + 4) { transition-delay: 260ms; }
+
+.head,
+.lede {
+  filter: blur(8px);
+}
+
+.section[data-shown="true"] > * {
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding-bottom: 14px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.number {
+  min-width: 2.2em;
+  color: var(--ink-soft);
+}
+
+.title {
+  font-size: clamp(1.5rem, 3.2vw, 2.25rem);
+  letter-spacing: -0.035em;
+}
+
+.lede {
+  color: var(--muted);
+  margin: -4px 0 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section > *,
+  .head,
+  .lede {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}

@@ -1,0 +1,14 @@
+.canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100vw;
+  height: 100lvh;
+  display: block;
+  pointer-events: none;
+  /* shown until the first frame, and instead of it where WebGL2 isn't available */
+  background:
+    radial-gradient(120% 80% at 70% 20%, var(--metal-hi) 0%, transparent 45%),
+    radial-gradient(90% 70% at 15% 80%, var(--metal-mid) 0%, transparent 55%),
+    var(--bg);
+}

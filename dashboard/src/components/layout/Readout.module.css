@@ -1,0 +1,39 @@
+.readout {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  transition: opacity 0.6s var(--ease), filter 0.6s var(--ease);
+}
+
+.readout[data-stale="true"] .value {
+  opacity: 0.45;
+}
+
+.value {
+  font-family: var(--mono);
+  font-size: clamp(2rem, 4.6vw, 3.1rem);
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+  margin-top: 4px;
+}
+
+.change {
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+
+.change[data-dir="up"] { color: var(--up); }
+.change[data-dir="down"] { color: var(--down); }
+
+.note {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.waiting {
+  margin: 10px 0 4px;
+  font-size: 1.15rem;
+  color: var(--ink-soft);
+}

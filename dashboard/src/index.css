@@ -1,0 +1,153 @@
+/* Theme: liquid metal, cool tones. Follows the visitor's light or dark setting.
+   Chart colors (--model, --fan, --win, --loss) are set in milestone 3. */
+:root {
+  color-scheme: light;
+  --bg: #c5ccd6;
+  --ink: #0b111c;
+  --ink-soft: #2c3646;
+  --muted: #4a5466;
+  --panel: rgb(240 244 250 / 0.74);
+  --panel-strong: rgb(246 248 252 / 0.9);
+  --line: rgb(16 26 44 / 0.12);
+  --metal-hi: #f4f7fb;
+  --metal-mid: #8d98a8;
+  --metal-lo: #3b4555;
+  --accent: #2f5fd0;
+  --up: #0d7556;
+  --down: #b0263d;
+  --warn: #8a5a00;
+  --glow: rgb(255 255 255 / 0.55);
+
+  --sans: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 18px;
+  --ease: cubic-bezier(0.2, 0.7, 0.1, 1);
+  --page: 1120px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #04060a;
+    --ink: #e9eef7;
+    --ink-soft: #c3ccda;
+    --muted: #94a0b3;
+    --panel: rgb(10 14 22 / 0.7);
+    --panel-strong: rgb(12 17 26 / 0.88);
+    --line: rgb(200 214 235 / 0.13);
+    --metal-hi: #3a4558;
+    --metal-mid: #161c27;
+    --metal-lo: #05070b;
+    --accent: #9cc2ff;
+    --up: #7fdcbf;
+    --down: #ff9eac;
+    --warn: #f0c070;
+    --glow: rgb(190 215 255 / 0.16);
+  }
+}
+
+/* Chrome text: a slowly moving steel gradient clipped to the letters. */
+:root {
+  --chrome: linear-gradient(100deg, #070b12 0%, #3a4456 20%, #0b111c 38%, #4d586b 56%, #0b111c 74%, #2f3848 88%, #070b12 100%);
+  --scrim: rgb(214 220 229 / 0.78);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chrome: linear-gradient(100deg, #ffffff 0%, #b7c2d4 20%, #f4f8ff 38%, #a3afc3 56%, #ffffff 74%, #c8d1df 88%, #ffffff 100%);
+    --scrim: rgb(3 5 9 / 0.72);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  font: 400 16px/1.55 var(--sans);
+  font-feature-settings: "ss01", "cv11";
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* soft glows may spill past the window edge; clip them there so the page never scrolls sideways */
+#root {
+  overflow-x: clip;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+p {
+  margin: 0;
+  max-width: 68ch;
+}
+
+a {
+  color: inherit;
+  text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  text-decoration-color: currentColor;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.label {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

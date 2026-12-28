@@ -1,0 +1,56 @@
+[
+  {
+    "name": "normal",
+    "label": "Normal",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "Live feed, 18½ minutes to settlement, both books trading."
+  },
+  {
+    "name": "settling",
+    "label": "Final minute",
+    "now": "2026-12-27T15:59:20Z",
+    "note": "Inside the 60-second settlement window; the forecast freezes."
+  },
+  {
+    "name": "waiting",
+    "label": "Between hours",
+    "now": "2026-12-27T16:00:25Z",
+    "note": "The hour has settled and the next forecast hasn't arrived."
+  },
+  {
+    "name": "stale",
+    "label": "Feed delayed",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "The last forecast is 3 minutes old."
+  },
+  {
+    "name": "halted",
+    "label": "Trading halted",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "The engine stopped trading (a risk limit); forecasts still arrive."
+  },
+  {
+    "name": "off",
+    "label": "Engine off",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "No forecast is being published."
+  },
+  {
+    "name": "no-trades",
+    "label": "No live trades yet",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "The live book is empty; only paper results exist."
+  },
+  {
+    "name": "losing-streak",
+    "label": "Losing streak",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "Paper trading has lost money for the last 14 days."
+  },
+  {
+    "name": "restricted",
+    "label": "Kalshi fields removed",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "Signals without strike levels or settlement values."
+  }
+]
