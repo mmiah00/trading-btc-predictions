@@ -6,13 +6,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { dailyFiles } from "../src/data/schema.ts";
+import { reportFiles } from "../src/data/schema.ts";
 
 export const schemaDir = fileURLToPath(new URL("../../publisher/reports/schema/", import.meta.url));
 
 export function exportSchemas(): Map<string, string> {
   const out = new Map<string, string>();
-  for (const [name, schema] of Object.entries(dailyFiles)) {
+  for (const [name, schema] of Object.entries(reportFiles)) {
     const json = { title: `${name}.json (dashboard daily file)`, ...z.toJSONSchema(schema, { target: "draft-7" }) };
     out.set(`${name}.schema.json`, JSON.stringify(json, null, 2) + "\n");
   }

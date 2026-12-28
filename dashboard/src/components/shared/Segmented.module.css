@@ -1,0 +1,29 @@
+/* A row of choices, one pressed. Filters sit in one row above what they filter. */
+.group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+}
+
+.group button {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: background 0.3s var(--ease), color 0.3s var(--ease);
+}
+
+.group button:hover {
+  color: var(--ink);
+}
+
+.group button[aria-pressed="true"] {
+  background: linear-gradient(180deg, var(--accent-strong), var(--accent-deep));
+  color: var(--on-accent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent-soft) 35%, transparent) inset, 0 6px 18px -8px var(--accent-strong);
+}

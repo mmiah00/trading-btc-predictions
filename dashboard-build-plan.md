@@ -11,7 +11,8 @@ A read-only, single-page **live** site showing what you built and how it has per
 | Forecast fan, dots, countdown, status | every second |
 | BTC price | about every 10 seconds (CoinGecko's WebSocket limit) |
 | Settled signals | as soon as the hour settles |
-| Portfolio and calibration | once a day |
+| Portfolio | a few minutes after every hourly settlement |
+| Calibration | once a day |
 
 | Section | Shows |
 |---|---|
@@ -49,7 +50,7 @@ C++ engine ──► local snapshot + logs              (no inbound web access)
                      │          ▼
                      │    React app in each visitor's browser
                      │          ▲
-                     └──► R daily reports ──► JSON files in Cloudflare R2
+                     └──► R reports ──► JSON files in Cloudflare R2
 ```
 
 Three rules:
@@ -65,7 +66,7 @@ Three rules:
 | Build tool | Vite (React + TypeScript template) | The app renders in the browser; no server framework needed |
 | UI | React 19 | Your choice |
 | Live data | Browser WebSocket, Cloudflare Worker and Durable Object | One publisher connection fans out to every visitor |
-| Daily files | TanStack Query | Retries and cache handling |
+| Report files | TanStack Query | Retries and cache handling |
 | Validation | Zod | One definition gives TypeScript types and a JSON Schema for R |
 | Charts | SVG in React, with `d3-scale` and `d3-shape` | The fan plus dot plot is custom; off-the-shelf charts fit it poorly |
 | Styling | CSS Modules plus CSS variables | Carry over the mockup's colors and dark mode |
@@ -133,7 +134,8 @@ trading-btc-predictions/
 | `tick` (latest price) | live publisher | when the price changes | socket |
 | `history` (24 hours of price) | live publisher | every minute, given to new visitors | socket |
 | `signals` | live publisher | every minute; new entries only after settlement | socket |
-| `portfolio.json`, `calibration.json` | R | once a day | R2 file |
+| `portfolio.json` | R | after every hourly settlement | R2 file |
+| `calibration.json` | R | once a day | R2 file |
 
 `src/data/schema.ts`:
 
@@ -188,7 +190,8 @@ const Book = z.strictObject({
   }),
 });
 
-export const Portfolio = z.strictObject({ ...base, live: Book, paper: Book });
+// settledThrough: the last hourly settlement counted; no day may come after it
+export const Portfolio = z.strictObject({ ...base, settledThrough: time, live: Book, paper: Book });
 
 export const Calibration = z.strictObject({
   ...base,
@@ -220,7 +223,7 @@ export type Portfolio = z.infer<typeof Portfolio>;
 export type Calibration = z.infer<typeof Calibration>;
 ```
 
-`strictObject` rejects unknown fields. The Worker imports this same schema and drops any socket message that fails, so a stray `ask` or `fill_price` never reaches a visitor. For the daily files, export JSON Schema (`z.toJSONSchema(Portfolio, { target: "draft-7" })`) and have R validate with `jsonvalidate` (`engine = "ajv"`) before uploading.
+`strictObject` rejects unknown fields. The Worker imports this same schema and drops any socket message that fails, so a stray `ask` or `fill_price` never reaches a visitor. For the report files, export JSON Schema (`z.toJSONSchema(Portfolio, { target: "draft-7" })`) and have R validate with `jsonvalidate` (`engine = "ajv"`) before uploading.
 
 ### The live feed
 
@@ -406,7 +409,7 @@ export function CurrentPrice({ tick, now }: { tick?: Tick; now: number }) {
 
 **Live publisher (C++).** Reuse the recorder's WebSocket code and call the pricing core directly. It reads the engine snapshot, computes quantiles and fan bands, holds the CoinGecko socket and sends messages to the Worker. It never shares a process with the engine, so a dashboard fault can't affect trading.
 
-**Daily reports (R).** Portfolio and calibration from the Parquet logs, clustered by event, uploaded with a credential that can write only to the public bucket.
+**Reports (R).** Portfolio and calibration from the Parquet logs, clustered by event, uploaded with a credential that can write only to the public bucket. The portfolio is rebuilt a few minutes after every hourly settlement and counts only settled events, so it never shows an open position. Its `settledThrough` names the last settlement included, and today's day stays open until the 11 PM ET settlement. The page re-checks every 3 minutes and says "Update late" when the file is more than 90 minutes old. Calibration runs once a day, after the New York day ends.
 
 Rules for both:
 
@@ -447,7 +450,10 @@ Fixtures to create: normal, stale, halted, settling, no trades, long losing stre
 
 Start with 1, then 3. The chart is the hardest part and will test whether the data contract is right.
 
-**Progress (December 28, 2026):** milestones 1 and 3 are done on sample data. The chart's layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
+**Progress (December 28, 2026):** milestones 1, 2 and 3 are done on sample data.
+
+- **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
+- **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.
 
 ## 12. Launch checklist
 
@@ -468,3 +474,4 @@ Logged as **Decision 77** in `docs/COMPLETE-PLAN.md` (December 28, 2026): the da
 1. Show results in dollars, or as a percentage of bankroll (which hides account size)?
 2. Show the live forecast publicly, or only after settlement?
 3. Domain name, and whether the site mentions Kalshi by name (ask them).
+4. Where the page's Bitcoin price comes from: CoinGecko, or the exchange feeds the recorder already streams (Coinbase, Kraken, Bitstamp, Gemini). The exchange feeds need no new source and sit closer to the settlement index; check each exchange's terms for showing its prices on a public site. Decide before milestone 7.

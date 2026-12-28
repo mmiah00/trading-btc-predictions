@@ -6,6 +6,7 @@ import { priceSeries } from "../../lib/series.ts";
 import type { Status } from "../../lib/status.ts";
 import { ChartFrame } from "../shared/ChartFrame.tsx";
 import { Panel } from "../shared/Panel.tsx";
+import { Segmented } from "../shared/Segmented.tsx";
 import { ChartTable } from "./ChartTable.tsx";
 import { chartHeight } from "./layout.ts";
 import { defaultLevel, sliderRange } from "./level.ts";
@@ -44,13 +45,7 @@ export function MarketSection({ live, now, status }: { live?: Live; now: number;
   return (
     <Panel className={styles.panel}>
       <div className={styles.controls}>
-        <div role="group" aria-label="History shown" className={styles.segmented}>
-          {RANGES.map((h) => (
-            <button key={h} type="button" aria-pressed={hours === h} onClick={() => setHours(h)}>
-              {h} hours
-            </button>
-          ))}
-        </div>
+        <Segmented label="History shown" options={RANGES.map((h) => ({ value: h, label: `${h} hours` }))} value={hours} onChange={setHours} />
         <p className={styles.caption} data-status={status}>{caption}</p>
       </div>
 

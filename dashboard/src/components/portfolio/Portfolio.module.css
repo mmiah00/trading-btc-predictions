@@ -1,0 +1,191 @@
+.panel {
+  display: grid;
+  gap: 18px;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.caption,
+.about {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.about {
+  margin-top: -6px;
+  color: var(--ink-soft);
+}
+
+.caption[data-late] {
+  color: var(--warn);
+}
+
+.caption strong {
+  font-weight: 600;
+}
+
+.status {
+  color: var(--muted);
+}
+
+.notice {
+  max-width: none;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.notice :global(.label) {
+  margin-right: 6px;
+  color: var(--ink-soft);
+}
+
+/* the four headline numbers: same sans as the page, proportional figures */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px 24px;
+  margin: 0;
+}
+
+.stat {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+
+.stat dd {
+  margin: 0;
+}
+
+.value {
+  font-size: clamp(1.55rem, 3vw, 2.15rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.statNote {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .notice {
+    font-size: 0.72rem;
+  }
+}
+
+.chartTitle {
+  margin-bottom: 4px;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.chartTitle span {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* chart marks: the running total is the book's one series */
+.line {
+  fill: none;
+  stroke: var(--accent-mark);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.wash {
+  fill: var(--accent-mark);
+  opacity: 0.1;
+}
+
+.dot {
+  fill: var(--accent-mark);
+  stroke: var(--chart-ring);
+  stroke-width: 2;
+}
+
+/* a day still in progress: a dashed last stretch ending in a hollow dot */
+.lineOpen {
+  fill: none;
+  stroke: var(--accent-mark);
+  stroke-width: 2;
+  stroke-dasharray: 3 4;
+  stroke-linecap: round;
+}
+
+.dot[data-open] {
+  fill: var(--chart-ring);
+  stroke: var(--accent-mark);
+}
+
+.fall {
+  fill: var(--ink);
+  opacity: 0.05;
+}
+
+.fallMark {
+  fill: var(--chart-ring);
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+}
+
+.empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 28px 4px 12px;
+  color: var(--ink-soft);
+}
+
+.emptyTitle {
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.switch {
+  margin-top: 4px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--accent-text);
+  cursor: pointer;
+  transition: border-color 0.3s var(--ease);
+}
+
+.switch:hover {
+  border-color: var(--accent-mark);
+}
+
+.scroll {
+  max-height: 340px;
+  overflow: auto;
+}
+
+.scroll table {
+  min-width: 360px;
+}

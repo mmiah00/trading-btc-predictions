@@ -11,7 +11,7 @@ const forecastOf = (name: string) =>
 
 const expected: Record<string, Status> = {
   normal: "live", settling: "settling", waiting: "waiting", stale: "stale", halted: "halted", off: "off",
-  "no-trades": "live", "losing-streak": "live", restricted: "live",
+  "no-trades": "live", "losing-streak": "live", restricted: "live", "report-late": "live",
 };
 
 describe("deriveStatus", () => {

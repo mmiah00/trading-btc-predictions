@@ -1,6 +1,7 @@
 // Builds the sample data in public/fixtures: one folder per page state, each
 // holding the socket messages a new visitor receives (live.json) and the two
-// daily files (portfolio.json, calibration.json). Every number is made up and
+// report files (portfolio.json, rebuilt after every settlement, and
+// calibration.json, daily). Every number is made up and
 // every file says isSample: true. Levels follow the paper-trading log
 // (Bitcoin near $49,900, strikes $100 apart, about $22 of spread per
 // square-root minute), so the page is designed against realistic sizes.
@@ -16,7 +17,10 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const NOW = Date.parse("2026-12-27T15:41:30Z"); // 10:41:30 a.m. in New York
 const SETTLE = Date.parse("2026-12-27T16:00:00Z");
-const DAILY_AT = "2026-12-27T05:12:00Z"; // the R reports run just after the New York day ends
+const DAILY_AT = "2026-12-27T05:12:00Z"; // calibration: runs just after the New York day ends
+const SETTLED = Date.parse("2026-12-27T15:00:00Z"); // portfolio: through the 10 AM ET settlement
+const REPORT_LAG = 4 * MIN; // and rebuilt this long after it
+const LATE_BY = 3; // hours, for the "record update late" state
 const SPOT = 49_881.37;
 const SIGMA = 0.00044; // per-minute relative spread
 const MODEL_VERSION = "6";
@@ -129,9 +133,12 @@ function signals(at: (t: number) => number, generatedAt: number, keepKalshi: boo
   return { ...base(generatedAt), signals: out };
 }
 
-// ---- daily files ----------------------------------------------------------
+// ---- report files ---------------------------------------------------------
 
-function book(seed: number, days: number, edge: number, losingTail = 0): Book {
+// `days` full New York days ending Dec 26, then Dec 27 so far: `todayHours`
+// settlements (12 AM onward). Today's draws come last, so the full days are
+// the same whatever todayHours is.
+function book(seed: number, days: number, edge: number, losingTail = 0, todayHours = 0): Book {
   const { u, gauss } = random(seed);
   const end = Date.parse("2026-12-26T00:00:00Z");
   const perEvent: number[] = [];
@@ -144,6 +151,13 @@ function book(seed: number, days: number, edge: number, losingTail = 0): Book {
     if (i < losingTail && sum() >= 0) xs[events - 1] = cents(xs[events - 1]! - sum() - 0.05); // force a losing day
     perEvent.push(...xs);
     rows.push({ date: iso(end - i * 24 * HOUR).slice(0, 10), events, netUsd: sum() });
+  }
+  if (todayHours > 0) {
+    const events = 1 + Math.floor((u() * 14 * todayHours) / 24);
+    const mean = losingTail ? -0.1 : edge;
+    const xs = Array.from({ length: events }, () => cents(mean + 0.42 * gauss()));
+    perEvent.push(...xs);
+    rows.push({ date: "2026-12-27", events, netUsd: cents(xs.reduce((a, b) => a + b, 0)) });
   }
   return { days: rows, summary: summarize(rows, perEvent) };
 }
@@ -164,8 +178,8 @@ function summarize(days: Book["days"], perEvent: number[]): Book["summary"] {
 
 const emptyBook: Book = { days: [], summary: summarize([], []) };
 
-function portfolio(live: Book, paper: Book): Portfolio {
-  return { ...base(DAILY_AT), live, paper };
+function portfolio(live: Book, paper: Book, settled = SETTLED): Portfolio {
+  return { ...base(settled + REPORT_LAG), settledThrough: iso(settled), live, paper };
 }
 
 function calibration(): Calibration {
@@ -191,12 +205,14 @@ export const scenarios: Scenario[] = [
   { name: "no-trades", label: "No live trades yet", now: iso(NOW), note: "The live book is empty; only paper results exist." },
   { name: "losing-streak", label: "Losing streak", now: iso(NOW), note: "Paper trading has lost money for the last 14 days." },
   { name: "restricted", label: "Kalshi fields removed", now: iso(NOW), note: "Signals without strike levels or settlement values." },
+  { name: "report-late", label: "Record update late", now: iso(NOW), note: `The hourly portfolio update is ${LATE_BY} hours late.` },
 ];
 
 export function buildFixtures(): Map<string, unknown> {
   const files = new Map<string, unknown>();
-  const liveBook = book(3, 38, 0.02);
-  const paperBook = book(5, 56, 0.014);
+  const today = 11; // settlements from 12 AM through 10 AM ET
+  const books = (hours: number) => ({ live: book(3, 38, 0.02, 0, hours), paper: book(5, 56, 0.014, 0, hours) });
+  const onTime = books(today), late = books(today - LATE_BY);
   const cal = calibration();
 
   for (const s of scenarios) {
@@ -215,9 +231,11 @@ export function buildFixtures(): Map<string, unknown> {
       { type: "forecast", data: f },
       ...ticks(feedAt - 4_000, h.price.points[0]![1]).map((t): Envelope => ({ type: "tick", data: t })),
     ];
-    const paper = s.name === "losing-streak" ? book(5, 56, 0.014, 14) : paperBook;
+    const b = s.name === "report-late" ? late : onTime;
+    const paper = s.name === "losing-streak" ? book(5, 56, 0.014, 14, today) : b.paper;
+    const settled = s.name === "report-late" ? SETTLED - LATE_BY * HOUR : SETTLED;
     files.set(`${s.name}/live.json`, live);
-    files.set(`${s.name}/portfolio.json`, portfolio(s.name === "no-trades" ? emptyBook : liveBook, paper));
+    files.set(`${s.name}/portfolio.json`, portfolio(s.name === "no-trades" ? emptyBook : b.live, paper, settled));
     files.set(`${s.name}/calibration.json`, cal);
   }
   files.set("index.json", scenarios);

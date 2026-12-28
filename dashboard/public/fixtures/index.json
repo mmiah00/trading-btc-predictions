@@ -52,5 +52,11 @@
     "label": "Kalshi fields removed",
     "now": "2026-12-27T15:41:30Z",
     "note": "Signals without strike levels or settlement values."
+  },
+  {
+    "name": "report-late",
+    "label": "Record update late",
+    "now": "2026-12-27T15:41:30Z",
+    "note": "The hourly portfolio update is 3 hours late."
   }
 ]

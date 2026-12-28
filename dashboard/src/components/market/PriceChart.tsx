@@ -8,6 +8,8 @@ import { chartLayout, DOT_R } from "./layout.ts";
 import { QuantileDots } from "./QuantileDots.tsx";
 import { describeSignal } from "./describe.ts";
 import { SignalMarkers, type Placed } from "./SignalMarkers.tsx";
+import { ChartTip, type TipRow } from "../shared/ChartTip.tsx";
+import ui from "../shared/Chart.module.css";
 import styles from "./PriceChart.module.css";
 
 const HOUR = 3_600_000;
@@ -32,7 +34,7 @@ type Props = {
 };
 
 type Hover = { kind: "past"; i: number } | { kind: "future"; i: number } | { kind: "dots" } | null;
-type Tip = { x: number; rows: { value: string; label: string }[] };
+type Tip = { x: number; rows: TipRow[] };
 
 // Bitcoin's price, the settled signals, the forecast fan and the 50 outcomes,
 // all on one vertical scale. The browser only draws what it was sent.
@@ -163,7 +165,7 @@ export function PriceChart(p: Props) {
 
   return (
     <>
-      <svg width={width} height={height} className={styles.chart} role="group" aria-label="Bitcoin price, settled signals and the forecast range to the next settlement">
+      <svg width={width} height={height} className={`${ui.svg} ${styles.chart}`} role="group" aria-label="Bitcoin price, settled signals and the forecast range to the next settlement">
         <defs>
           <clipPath id="past-clip">
             <rect x={L.left} y={0} width={L.nowX - L.left} height={height} />
@@ -173,19 +175,19 @@ export function PriceChart(p: Props) {
         {/* grid and axes */}
         {L.yTicks.map((v) => (
           <g key={v}>
-            <line x1={L.left} x2={L.right} y1={L.y(v)} y2={L.y(v)} className={styles.grid} />
-            <text x={L.left - 10} y={L.y(v)} className={styles.tick} textAnchor="end" dominantBaseline="middle">{money(v, 0)}</text>
+            <line x1={L.left} x2={L.right} y1={L.y(v)} y2={L.y(v)} className={ui.grid} />
+            <text x={L.left - 10} y={L.y(v)} className={ui.tick} textAnchor="end" dominantBaseline="middle">{money(v, 0)}</text>
           </g>
         ))}
-        {[L.nowX, L.settleX].map((x) => <line key={x} x1={x} x2={x} y1={L.top - 10} y2={L.bottom} className={styles.axis} />)}
+        {[L.nowX, L.settleX].map((x) => <line key={x} x1={x} x2={x} y1={L.top - 10} y2={L.bottom} className={ui.axis} />)}
         <text x={L.left} y={14} className={styles.region}>Past {hours} hours</text>
         <text x={L.nowX + 8} y={14} className={styles.region}>Forecast</text>
         <text x={L.settleX + 8} y={14} className={styles.region}>Outcomes</text>
         {hourTicks.map((t) => (
-          <text key={t} x={L.past(t)} y={height - 8} className={styles.tick} textAnchor="middle">{hourET(t)}</text>
+          <text key={t} x={L.past(t)} y={height - 8} className={ui.tick} textAnchor="middle">{hourET(t)}</text>
         ))}
         <text x={L.nowX} y={height - 8} className={styles.now} textAnchor="middle">Now</text>
-        <text x={L.settleX} y={height - 8} className={styles.tick} textAnchor="middle">{clockET(L.settlesAt)}</text>
+        <text x={L.settleX} y={height - 8} className={ui.tick} textAnchor="middle">{clockET(L.settlesAt)}</text>
 
         {/* the forecast */}
         {showFan && <ForecastFan fan={forecast.fan} L={L} dim={mode === "grey"} />}
@@ -209,14 +211,14 @@ export function PriceChart(p: Props) {
         )}
 
         {/* crosshair and pointer layer, then the signals above it so they take the pointer */}
-        {crossX !== null && <line x1={crossX} x2={crossX} y1={L.top - 10} y2={L.bottom} className={styles.cross} />}
+        {crossX !== null && <line x1={crossX} x2={crossX} y1={L.top - 10} y2={L.bottom} className={ui.cross} />}
         {crossDot && <circle cx={crossDot[0]} cy={crossDot[1]} r={DOT_R} className={styles.crossDot} />}
         <rect
           x={L.left}
           y={L.top - 10}
           width={L.right - L.left}
           height={L.bottom - L.top + 10}
-          className={styles.overlay}
+          className={ui.overlay}
           tabIndex={0}
           aria-label="Chart. Use the left and right arrow keys to read prices and the forecast."
           onPointerMove={onMove}
@@ -239,20 +241,7 @@ export function PriceChart(p: Props) {
         </div>
       )}
 
-      {tip && (
-        <div
-          className={styles.tip}
-          role="status"
-          style={{ left: tip.x, top: L.top, transform: tip.x > width - 250 ? "translateX(calc(-100% - 14px))" : "translateX(14px)" }}
-        >
-          {tip.rows.map((r) => (
-            <div key={r.label} className={styles.tipRow}>
-              <strong>{r.value}</strong>
-              <span>{r.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {tip && <ChartTip x={tip.x} top={L.top} width={width} rows={tip.rows} />}
     </>
   );
 }

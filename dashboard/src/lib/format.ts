@@ -33,6 +33,14 @@ const nyHour = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "Am
 export const hourET = (t: number | string) => nyHour.format(new Date(t)); // "8 AM", for hour ticks
 export const dayET = (t: number | string) => nyDay.format(new Date(t));
 
+// Report days are calendar dates ("2026-12-26"), not instants: read and shown in
+// UTC, so they never slip a day in any time zone.
+const utcDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const utcDayLong = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+export const dateTime = (date: string) => Date.parse(`${date}T00:00:00Z`);
+export const dateLabel = (t: number) => utcDay.format(new Date(t)); // "Dec 26"
+export const dateLong = (t: number) => utcDayLong.format(new Date(t)); // "Sat, Dec 26"
+
 export function countdown(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;

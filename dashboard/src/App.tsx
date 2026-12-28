@@ -8,25 +8,20 @@ import { HowItWorks } from "./components/layout/HowItWorks.tsx";
 import { StatusBadge } from "./components/layout/StatusBadge.tsx";
 import { ThemeToggle } from "./components/layout/ThemeToggle.tsx";
 import { MarketSection } from "./components/market/MarketSection.tsx";
+import { PortfolioSection } from "./components/portfolio/PortfolioSection.tsx";
 import { NextSettlement } from "./components/market/NextSettlement.tsx";
 import { Panel } from "./components/shared/Panel.tsx";
 import { Placeholder } from "./components/shared/Placeholder.tsx";
 import { Section } from "./components/shared/Section.tsx";
-import type { Book } from "./data/schema.ts";
 import { useReport } from "./data/useReport.ts";
 import { fixturesBase, useSampleLive, useSampleStates } from "./data/useSample.ts";
-import { ago, money, percent } from "./lib/format.ts";
+import { ago, percent } from "./lib/format.ts";
 import { deriveStatus } from "./lib/status.ts";
 import { useTheme } from "./lib/theme.ts";
 import { useNow } from "./lib/useNow.ts";
 import styles from "./App.module.css";
 
 const initialState = () => new URLSearchParams(location.search).get("state") ?? "normal";
-
-const bookLine = (name: string, b: Book) =>
-  b.summary.events === 0
-    ? `${name}: no trades yet`
-    : `${name}: ${b.days.length} days, ${b.summary.events.toLocaleString("en-US")} events, ${money(b.summary.netUsd, 2, true)}`;
 
 const failed = (what: string, err: Error | null) => (err ? `Couldn't load ${what}: ${err.message}` : `Loading ${what}…`);
 
@@ -57,7 +52,7 @@ export default function App() {
   };
 
   const signals = live.data?.signals?.signals ?? [];
-  const p = portfolio.data, c = calibration.data;
+  const c = calibration.data;
   return (
     <>
       <LiquidMetal light={theme === "light"} />
@@ -72,14 +67,7 @@ export default function App() {
         </Header>
 
         <Section number={1} title="Portfolio" lede="Results after fees, from real-money trading and from paper trading.">
-          <Panel>
-            <Placeholder
-              milestone={2}
-              what="Live and paper tabs: net result, events traded, average per event with its 95% range, largest fall from a peak, and the cumulative chart."
-            >
-              {p ? `${bookLine("Live", p.live)} · ${bookLine("Paper", p.paper)}` : failed("portfolio.json", portfolio.error)}
-            </Placeholder>
-          </Panel>
+          <PortfolioSection portfolio={portfolio.data} error={portfolio.error} now={now} />
         </Section>
 
         <Section

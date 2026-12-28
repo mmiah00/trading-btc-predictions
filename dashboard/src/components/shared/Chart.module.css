@@ -1,0 +1,97 @@
+/* Parts every chart shares: the surface, gridlines, axis ticks, the crosshair,
+   the keyboard layer and the tooltip. Colors come from the theme (src/index.css). */
+.svg {
+  display: block;
+  overflow: visible;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.grid {
+  stroke: var(--chart-grid);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.axis {
+  stroke: var(--chart-axis);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.tick {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--muted);
+}
+
+/* text drawn over marks gets a halo in the surface color */
+.halo {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--ink-soft);
+  paint-order: stroke;
+  stroke: var(--chart-ring);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+/* reference lines: dashed, in the secondary ink */
+.reference {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.cross {
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  opacity: 0.55;
+  shape-rendering: crispEdges;
+  pointer-events: none;
+}
+
+.overlay {
+  fill: transparent;
+  cursor: crosshair;
+  outline: none;
+}
+
+.overlay:focus-visible {
+  stroke: var(--accent-text);
+  stroke-width: 2;
+}
+
+.tip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  min-width: 150px;
+  max-width: 250px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-strong);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 16px 36px -18px var(--shadow);
+  pointer-events: none;
+}
+
+.tipRow {
+  display: grid;
+  gap: 1px;
+}
+
+.tipRow strong {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tipRow span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}

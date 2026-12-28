@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-27T05:12:00Z",
+  "generatedAt": "2026-12-27T15:04:00Z",
   "isSample": true,
+  "settledThrough": "2026-12-27T15:00:00Z",
   "live": {
     "days": [],
     "summary": {
@@ -293,13 +294,18 @@
         "date": "2026-12-26",
         "events": 17,
         "netUsd": -1.65
+      },
+      {
+        "date": "2026-12-27",
+        "events": 5,
+        "netUsd": 0.56
       }
     ],
     "summary": {
-      "netUsd": 11.69,
-      "events": 717,
-      "meanPerEventUsd": 0.0163,
-      "ci95Usd": [-0.0141, 0.0467],
+      "netUsd": 12.25,
+      "events": 722,
+      "meanPerEventUsd": 0.017,
+      "ci95Usd": [-0.0133, 0.0473],
       "maxDrawdownUsd": 8.64
     }
   }
