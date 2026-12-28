@@ -29,28 +29,29 @@ This runs the whole live path on your computer: the relay (a Cloudflare Worker, 
 
 ## The private preview
 
-The site online, behind a login only you can pass (milestone 6). One Cloudflare Worker serves the page and runs the relay, and Cloudflare Access asks for your email before anything loads.
+The site online, behind a login only you can pass (milestone 6). One Cloudflare Worker serves the page and runs the relay, and Cloudflare Access asks you to log in before anything loads. It went up on December 28, 2026; the address is `RELAY_URL` in `.preview.env`.
 
 **What it costs:** nothing at this size. The Workers Free plan covers the preview. Cloudflare asks for payment details before it turns on R2 (where the report files live) and Zero Trust (the login), even on their free plans.
 
-**One-time setup**, in this order:
+**One-time setup**, in this order (already done for this account; kept for a rebuild):
 
 1. **Sign in:** `npx wrangler login`. It opens your browser; approve it there.
-2. **Storage:** in the Cloudflare dashboard, open R2 and finish its free sign-up. Then run `npx wrangler r2 bucket create where-btc-reports`.
-3. **Login service:** in the dashboard, open Zero Trust once. Pick a team name and the Free plan.
-4. **Deploy:** `npm run deploy`. It prints the site's address, `https://where-btc.<your-subdomain>.workers.dev`. Copy `.preview.env.example` to `.preview.env` and put that address in `RELAY_URL`.
-5. **Put it behind the login, straight away:**
-   - In the dashboard, open Workers & Pages, then `where-btc`, then Settings, then Domains & Routes.
-   - Turn on Cloudflare Access for the workers.dev address.
-   - Edit its policy so only your email address is allowed.
+2. **Storage:** in the Cloudflare dashboard, open R2 Object Storage and finish its free sign-up, until the R2 overview page shows. Then run `npx wrangler r2 bucket create where-btc-reports`. If Wrangler offers to add the bucket to the config, say no; `wrangler.jsonc` already has it.
+3. **Login service:** in the dashboard, open Zero Trust. Pick a team name and the Free plan, until the Zero Trust overview shows.
+4. **workers.dev address:** open Workers & Pages in the dashboard once; that creates the account's workers.dev address. Don't use "Import a repository" or "Create": `npm run deploy` makes the Worker.
+5. **Deploy:** `npm run deploy`. It prints the site's address, `https://where-btc.<your-subdomain>.workers.dev`. For the first minute or so, some requests may get Cloudflare's "error code: 1042" while the new address spreads.
+6. **Publish token:** `npm run preview:token`. It sets the relay's publish token on Cloudflare and saves a copy in `.preview.env` (made from `.preview.env.example` if missing), without showing it. Then put the site's address in `RELAY_URL` in `.preview.env`.
+7. **Put it behind the login, straight away:**
+   - In Workers & Pages, open `where-btc` and find Cloudflare Access (Settings, then Domains & Routes; the dialog is called "Edit Worker access").
+   - Set **Scope** to **All traffic**. "Previews only" leaves the site itself open.
+   - Keep the **Cloudflare account** policy (Allow): only members of your Cloudflare account get in. Save. It takes effect within about a minute.
 
-   Until then, anyone who knows the address could open it. It shows only made-up sample data, and the address isn't published anywhere.
-6. **Let the publisher through:**
+   Until then, anyone who knows the address could open it. It shows only an empty page, and the address isn't published anywhere.
+8. **Let the publisher through:**
    - In Zero Trust, open Access controls, then Service credentials, and create a service token called `where-btc-publisher`.
    - Put its Client ID and Client Secret in `.preview.env`. The secret is shown only once.
    - In the `where-btc` Access application, add a policy with the action **Service Auth** that includes that token.
-7. **Publish token:** `npm run preview:token`. It sets the relay's publish token on Cloudflare and saves a copy in `.preview.env`, without showing it.
-8. **Check:** `npm run preview:check` must end with "The preview is behind its login".
+9. **Check:** `npm run preview:check` must end with "The preview is behind its login". Until step 8 is done, it skips the publisher's checks.
 
 **To watch it live:**
 - Run `npm run preview:reports` once to upload sample reports.

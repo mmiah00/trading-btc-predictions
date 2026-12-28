@@ -411,7 +411,7 @@ Start with 1, then 3. The chart is the hardest part and will test whether the da
     - Kalshi fields are withheld by default;
     - a new visitor gets the latest state;
     - the last state survives a restart.
-- **Tests and private preview (6), the local half done December 28:**
+- **Tests and private preview (6), done December 28:**
   - **One address:** one Worker serves the built page (Workers static assets) and runs the relay. `/live`, `/publish` and `/reports/*` go to the relay; everything else is a file of the page. Only a live build can land in `dist/`, the folder Cloudflare uploads; the sample build goes to `dist-sample/`. The sample files aren't uploaded.
   - **Headers:** the page's files carry a strict security policy (`public/_headers`): only the site's own files, and the one inline theme script named by its hash. They are also marked noindex, can't be framed, and send no referrer. The relay marks its own answers noindex too.
   - **Browser tests (`npm run e2e`, 31 tests, about 40 s):**
@@ -419,8 +419,9 @@ Start with 1, then 3. The chart is the hardest part and will test whether the da
     - the theme switch surviving a reload, and keyboard use of the chart and the slider;
     - the live build as Cloudflare serves it: two visitors see the same messages, nothing breaks the security policy, and "Delayed" shows when the publisher stops and clears when it returns.
   - **CI:** `.github/workflows/dashboard.yml` runs the checks, both builds and the browser tests on every push that touches the dashboard. It holds no Cloudflare credentials; deploying is manual.
-  - **The login:** Cloudflare Access on the workers.dev address, allowing only your email. Per-version preview addresses are turned off, so there's no second way in. The publisher passes Access with a service token (the `Service Auth` policy action) and still needs the relay's own token. `npm run preview:check` confirms both from outside.
-  - **Left to do (needs your Cloudflare account):** the setup steps in the dashboard README under "The private preview", then deploy and run the check. The Workers Free plan covers the preview. R2 and Zero Trust ask for payment details even on their free plans.
+  - **The login:** Cloudflare Access on all of the Worker's traffic, allowing only members of the Cloudflare account. Per-version preview addresses are turned off, so there's no second way in. The publisher passes Access with a service token (the `Service Auth` policy action) and still needs the relay's own token. `npm run preview:check` confirms both from outside.
+  - **Online (December 28):** deployed to the account's workers.dev address (in `.preview.env`), with the `where-btc-reports` bucket and the publish token set. 19 files uploaded, no sample fixtures. `npm run preview:check` passed: without a login, `/`, `/live`, `/reports/portfolio.json` and `/publish` all go to the Cloudflare login page. The Workers Free plan covers it.
+  - **The publisher's pass:** service token `where-btc-publisher` (expires December 28, 2027; renew it before then), with a Service Auth policy on the Worker's Access application. Its ID and secret are in `.preview.env`. The check passed with it: Access lets the token through, and `/publish` still refuses it without the relay's token. Milestone 7's publisher sends the same two headers.
 
 - **Price chart (3):** the layers share one vertical scale and are re-measured on resize. Arrow keys read the price and the forecast, every signal is reachable by Tab, and a "Show the numbers" table repeats the chart in text. The component tests cover the live, delayed, halted, offline, waiting and restricted states.
 - **Portfolio (2):** Live and Paper tabs show the report's four numbers and the running total against break-even, with the largest fall from a peak shaded. When the 95% range includes zero, the page says the result is not yet clearly different from zero. An empty live record says "No live trades yet". The paper tab carries the hypothetical-results notice. Checked at desktop and phone widths, in both themes.
