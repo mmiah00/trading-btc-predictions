@@ -20,6 +20,8 @@ test_that("a clean ladder has no edge anywhere", {
   expect_true(all(k$edge_yes < 0 | is.na(k$edge_yes)) && all(k$edge_no < 0 | is.na(k$edge_no)))
   expect_true(all(is.na(k$fair[k$strike %in% c(49600, 50400)])))        # no neighbour on one side
   expect_equal(nrow(ladder_trades(k)), 0)
+  d <- kink(ladder(), 50200, c(30, 29), -.04); set.seed(2)
+  expect_equal(ladder_trades(ladder_kinks(d[sample.int(nrow(d)), ])), ladder_trades(ladder_kinks(d)))   # row order doesn't matter
 })
 
 test_that("a strike 4 cents cheap for two minutes in a row is bought once, at the first minute it qualifies", {

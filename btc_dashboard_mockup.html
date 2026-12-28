@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BTC trading record (sample data)</title>
+<style>
+:root{color-scheme:light;--bg:#edf1f5;--panel:#fff;--ink:#14213d;--muted:#56637c;--line:#d5dce6;--model:#3157c8;--fan:#3157c8;--signal:#9a6200;--win:#17735a;--loss:#b03345}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1726;--panel:#172238;--ink:#e7edf8;--muted:#a3afc6;--line:#2c3a55;--model:#8aa6ff;--fan:#8aa6ff;--signal:#eab25a;--win:#5fd0ab;--loss:#ff8d9b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1040px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:1.9rem;margin:0;letter-spacing:-.01em}
+h2{font-size:1.25rem;margin:40px 0 4px}
+p{margin:4px 0 12px;max-width:70ch}
+.muted{color:var(--muted);font-size:.9rem}
+.sample{border:2px solid var(--signal);color:var(--signal);padding:8px 12px;margin:14px 0;font-weight:600}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
+button{font:inherit;font-size:.9rem;background:transparent;color:var(--ink);border:1px solid var(--line);padding:4px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--model);outline-offset:2px}
+.stats{display:flex;flex-wrap:wrap;gap:8px 36px;margin:10px 0}
+.stats b{display:block;font-size:1.5rem}
+svg{display:block;width:100%;overflow:visible;touch-action:pan-y}
+svg text{fill:var(--muted);font-size:11px}
+.read{min-height:3em;margin:8px 0 0}
+input[type=range]{width:100%;accent-color:var(--model)}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+.scroll{max-height:300px;overflow:auto}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:16px;align-items:start}
+.win{color:var(--win)}.loss{color:var(--loss)}
+</style>
+</head>
+<body>
+<main>
+<h1>My Bitcoin trading record</h1>
+<p>An automated system that estimates where Bitcoin is likely to settle each hour, trades on that estimate, and keeps score.</p>
+<div class="sample">Sample data for design only. Every number and price on this page is made up.</div>
+
+<h2>Portfolio</h2>
+<div role="group" aria-label="Record type"><button id="bLive" aria-pressed="true">Live trading</button><button id="bPaper" aria-pressed="false">Paper trading</button></div>
+<p id="hypo" class="muted" hidden>These results are based on simulated or hypothetical performance results that have certain inherent limitations. Unlike the results shown in an actual performance record, these results do not represent actual trading. Also, because these trades have not actually been executed, these results may have under-or over-compensated for the impact, if any, of certain market factors, such as lack of liquidity. Simulated or hypothetical trading programs in general are also subject to the fact that they are designed with the benefit of hindsight. No representation is being made that any account will or is likely to achieve profits or losses similar to these being shown.</p>
+<div class="panel"><div class="stats" id="stats"></div><svg id="pnl" role="img" aria-label="Cumulative profit and loss by day"></svg><p class="read muted" id="pnlRead">Point at the chart to see a day.</p></div>
+
+<h2>Price, signals and the next settlement</h2>
+<p class="muted">The shaded fan shows the model's 50% and 90% ranges up to the next settlement. Each dot on the right is a 1-in-50 outcome. It is a spread of possibilities, not a price target.</p>
+<div class="panel">
+<div role="group" aria-label="History shown"><button data-h="3" aria-pressed="false">3 hours</button><button data-h="12" aria-pressed="true">12 hours</button><button data-h="24" aria-pressed="false">24 hours</button></div>
+<p class="muted" id="clock"></p>
+<svg id="chart" role="img" aria-label="Bitcoin price, past signals and forecast range"></svg>
+<p class="read" id="chartRead">▲ bet it would settle above a level, ▼ below. Filled means won, hollow means lost. Signals appear only after their hour settles.</p>
+<label for="level">Pick a price level</label>
+<input type="range" id="level" min="0" max="100" value="50">
+<p class="read" id="levelRead"></p>
+</div>
+
+<h2>Are the probabilities honest?</h2>
+<div class="two">
+<div class="panel"><svg id="cal" role="img" aria-label="Calibration chart"></svg></div>
+<div><p>If the model says 70%, it should happen about 7 times in 10. Dots near the diagonal mean the probabilities can be trusted. Bigger dots hold more forecasts.</p><p id="calN" class="muted"></p></div>
+</div>
+
+<h2>Recent settled signals</h2>
+<div class="panel scroll"><table><thead><tr><th>Time</th><th>Bet</th><th>Model's chance</th><th>Settled at</th><th>Result</th></tr></thead><tbody id="log"></tbody></table></div>
+
+<h2>How it works</h2>
+<p>A C++ recorder collects market data. Volatility models built in R turn it into a range of outcomes. A C++ engine trades only when the expected edge clears fees and a safety margin, within fixed risk limits.</p>
+<p class="muted">Informational only. This is a record of my own project, not advice to buy or sell anything. Past results do not predict future results.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
+let seed=11; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const gauss=()=>Math.sqrt(-2*Math.log(rnd()))*Math.cos(6.2832*rnd());
+const usd=v=>(v<0?'−$':'$')+Math.abs(Math.round(v)).toLocaleString('en-US');
+const cents=v=>(v<0?'−$':'$')+Math.abs(v).toFixed(2);
+const hm=t=>new Date(t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+function el(svg,tag,a,text){const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);if(text!=null)e.textContent=text;svg.appendChild(e);return e}
+function size(svg,h){const w=svg.clientWidth||700;svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('height',h);return w}
+// inverse and forward normal CDF
+function Phi(x){const t=1/(1+.2316419*Math.abs(x)),d=.39894228*Math.exp(-x*x/2),p=d*t*(.31938153+t*(-.35656378+t*(1.78147794+t*(-1.82125598+t*1.33027443))));return x>0?1-p:p}
+function invPhi(p){let a=-5,b=5;for(let i=0;i<40;i++){const m=(a+b)/2;Phi(m)<p?a=m:b=m}return (a+b)/2}
+
+// made-up minute prices for the past 24 hours
+const start=Date.now(), SIG=.00065;
+let prices=[{t:start,p:49500}];
+for(let i=1;i<=1440;i++){const q=prices[0];prices.unshift({t:q.t-60000,p:q.p*(1-SIG*gauss())})}
+const priceAt=t=>prices.reduce((a,b)=>Math.abs(b.t-t)<Math.abs(a.t-t)?b:a).p;
+
+// signals from the last 24 hours, only for hours already settled
+const signals=[]; const lastHour=Math.floor(start/36e5)*36e5;
+for(let h=0;h<22;h++){const settle=lastHour-h*36e5; if(rnd()<.35)continue;
+ const t=settle-(10+rnd()*45)*60000, p0=priceAt(t), sd=p0*SIG*Math.sqrt((settle-t)/60000);
+ const level=Math.round((p0+gauss()*sd)/50)*50, above=Phi((p0-level)/sd), up=rnd()<above?rnd()<.85:rnd()<.15;
+ const close=priceAt(settle);
+ signals.push({t,p:p0,settle,level,up,prob:up?above:1-above,close,won:up?close>level:close<=level})}
+
+// made-up daily results
+function record(days,drift){const out=[];let cum=0;for(let i=days;i>0;i--){const n=4+Math.floor(rnd()*9),d=n*drift+gauss()*Math.sqrt(n)*4.5;cum+=d;out.push({t:start-i*864e5,n,d,cum})}return out}
+const books={live:record(38,.45),paper:record(56,.6)}; let book='live';
+
+function drawPnl(){const rows=books[book],n=rows.reduce((s,r)=>s+r.n,0),tot=rows.at(-1).cum,mean=tot/n;
+ const se=Math.sqrt(rows.reduce((s,r)=>s+(r.d-mean*r.n)**2,0))/n;
+ let peak=0,dd=0;rows.forEach(r=>{peak=Math.max(peak,r.cum);dd=Math.max(dd,peak-r.cum)});
+ $('stats').innerHTML=[['Net result after fees',usd(tot)],['Hourly events traded',n],['Average per event',cents(mean),`95% range ${cents(mean-1.96*se)} to ${cents(mean+1.96*se)}`],['Largest fall from a peak',usd(dd)]]
+  .map(([l,v,s])=>`<div><span class="muted">${l}</span><b>${v}</b>${s?`<span class="muted">${s}</span>`:''}</div>`).join('');
+ const svg=$('pnl'),H=200,w=size(svg,H),lo=Math.min(0,...rows.map(r=>r.cum)),hi=Math.max(0,...rows.map(r=>r.cum));
+ const x=i=>44+i*(w-52)/(rows.length-1),y=v=>10+(hi-v)/(hi-lo||1)*(H-30);
+ for(const v of [lo,0,hi]){el(svg,'line',{x1:44,x2:w-8,y1:y(v),y2:y(v),stroke:'var(--line)'});el(svg,'text',{x:0,y:y(v)+4},usd(v))}
+ el(svg,'path',{d:rows.map((r,i)=>(i?'L':'M')+x(i)+' '+y(r.cum)).join(''),fill:'none',stroke:'var(--model)','stroke-width':2.5});
+ const day=t=>new Date(t).toLocaleDateString([], {month:'short',day:'numeric'});
+ el(svg,'text',{x:44,y:H-2},day(rows[0].t));el(svg,'text',{x:w-8,y:H-2,'text-anchor':'end'},day(rows.at(-1).t));
+ const dot=el(svg,'circle',{r:4,fill:'var(--model)',opacity:0});
+ svg.onpointermove=svg.onpointerdown=e=>{const b=svg.getBoundingClientRect(),i=Math.max(0,Math.min(rows.length-1,Math.round((e.clientX-b.left-44)/(w-52)*(rows.length-1)))),r=rows[i];
+  dot.setAttribute('cx',x(i));dot.setAttribute('cy',y(r.cum));dot.setAttribute('opacity',1);
+  $('pnlRead').textContent=`${day(r.t)}: ${r.n} events, ${usd(r.d)} that day, ${usd(r.cum)} in total.`}}
+
+let hours=12;
+function forecast(){const now=Date.now(),settle=Math.floor(now/36e5)*36e5+36e5,left=(settle-now)/1000,p=prices.at(-1).p;
+ const sd=p*SIG*Math.sqrt(Math.max(left-40,left/3,1)/60);return {now,settle,left,p,sd}}
+
+function drawChart(){const f=forecast(),svg=$('chart'),H=330,w=size(svg,H);
+ const L=52,dotsW=Math.max(70,w*.17),fanW=(w-L-dotsW)*.24,nowX=w-dotsW-fanW,setX=w-dotsW;
+ const from=f.now-hours*36e5,data=prices.filter(d=>d.t>=from);
+ const lo=Math.min(...data.map(d=>d.p),f.p-2.8*f.sd),hi=Math.max(...data.map(d=>d.p),f.p+2.8*f.sd);
+ const y=v=>12+(hi-v)/(hi-lo)*(H-44),x=t=>L+(t-from)/(f.now-from)*(nowX-L);
+ for(let i=0;i<5;i++){const v=lo+(hi-lo)*i/4;el(svg,'line',{x1:L,x2:w,y1:y(v),y2:y(v),stroke:'var(--line)'});el(svg,'text',{x:0,y:y(v)+4},usd(v))}
+ for(const [z,o] of [[1.645,.16],[.674,.26]]){const up=[],dn=[];for(let i=0;i<=24;i++){const k=i/24,xx=nowX+k*fanW,s=f.sd*Math.sqrt(k);up.push(`${xx},${y(f.p+z*s)}`);dn.unshift(`${xx},${y(f.p-z*s)}`)}el(svg,'polygon',{points:up.concat(dn).join(' '),fill:'var(--fan)',opacity:o})}
+ el(svg,'path',{d:data.map((d,i)=>(i?'L':'M')+x(d.t)+' '+y(d.p)).join(''),fill:'none',stroke:'var(--ink)','stroke-width':1.6});
+ for(const xx of [nowX,setX])el(svg,'line',{x1:xx,x2:xx,y1:8,y2:H-28,stroke:'var(--muted)','stroke-dasharray':'3 4'});
+ el(svg,'text',{x:nowX,y:H-12,'text-anchor':'middle'},'Now');el(svg,'text',{x:setX,y:H-12,'text-anchor':'middle'},hm(f.settle));el(svg,'text',{x:L,y:H-12},hm(from));
+ // 50-dot quantile plot
+ const bin=(hi-lo)/36,stack={},r=Math.max(2,Math.min(4,(y(lo)-y(lo+bin))/2)),lv=level(f);
+ for(let i=0;i<50;i++){const q=f.p+f.sd*invPhi((i+.5)/50),b=Math.round((q-lo)/bin),k=stack[b]=(stack[b]||0)+1;
+  el(svg,'circle',{cx:setX+4+r+(k-1)*Math.min(2*r+1,(dotsW-12)/12),cy:y(lo+b*bin),r,fill:q>lv?'var(--model)':'var(--muted)',opacity:q>lv?1:.55})}
+ el(svg,'line',{x1:nowX,x2:w,y1:y(lv),y2:y(lv),stroke:'var(--signal)','stroke-width':1.5});
+ const cross=el(svg,'line',{y1:8,y2:H-28,stroke:'var(--muted)',opacity:0});
+ for(const s of signals){if(s.t<from)continue;const X=x(s.t),Y=y(s.p),d=s.up?`M${X} ${Y-7}l6 11h-12z`:`M${X} ${Y+7}l6-11h-12z`,c=s.won?'var(--win)':'var(--loss)';
+  const m=el(svg,'path',{d,fill:s.won?c:'var(--panel)',stroke:c,'stroke-width':2,tabindex:0,'aria-label':describe(s)});
+  m.onpointerenter=m.onfocus=m.onpointerdown=()=>{$('chartRead').textContent=describe(s);held=true};m.onpointerleave=m.onblur=()=>held=false}
+ svg.onpointermove=e=>{const X=e.clientX-svg.getBoundingClientRect().left;if(held||X<L||X>nowX)return;const t=from+(X-L)/(nowX-L)*(f.now-from);cross.setAttribute('x1',X);cross.setAttribute('x2',X);cross.setAttribute('opacity',.7);$('chartRead').textContent=`${hm(t)}: ${usd(priceAt(t))}`};
+ const q=z=>usd(f.p+z*f.sd),m=Math.floor(f.left/60),s=String(Math.floor(f.left%60)).padStart(2,'0');
+ $('clock').textContent=`Next settlement ${hm(f.settle)}, in ${m}:${s}. Half of outcomes fall between ${q(-.674)} and ${q(.674)}; 9 in 10 between ${q(-1.645)} and ${q(1.645)}.`;
+ $('levelRead').textContent=`Chance of settling above ${usd(lv)}: ${(100*Phi((f.p-lv)/f.sd)).toFixed(0)}%.`}
+let held=false;
+const level=f=>Math.round((f.p+(($('level').value-50)/50)*2.5*f.sd)/10)*10;
+const describe=s=>`${hm(s.t)}: bet ${s.up?'above':'below'} ${usd(s.level)}, model's chance ${(100*s.prob).toFixed(0)}%, settled at ${usd(s.close)}, ${s.won?'won':'lost'}.`;
+
+function drawCal(){const svg=$('cal'),H=260,w=size(svg,H),S=Math.min(w-40,H-40),x=p=>36+p*S,y=p=>10+(1-p)*S;
+ el(svg,'rect',{x:x(0),y:y(1),width:S,height:S,fill:'none',stroke:'var(--line)'});
+ el(svg,'line',{x1:x(0),y1:y(0),x2:x(1),y2:y(1),stroke:'var(--muted)','stroke-dasharray':'4 4'});
+ const bins=[[.05,.07,310],[.15,.13,260],[.25,.27,230],[.35,.33,200],[.45,.47,180],[.55,.53,175],[.65,.69,195],[.75,.73,235],[.85,.86,255],[.95,.94,300]];
+ for(const [p,o,n] of bins)el(svg,'circle',{cx:x(p),cy:y(o),r:Math.sqrt(n)/3,fill:'var(--model)'});
+ for(const v of [0,.5,1]){el(svg,'text',{x:x(v),y:y(0)+14,'text-anchor':'middle'},v*100+'%');el(svg,'text',{x:x(0)-6,y:y(v)+4,'text-anchor':'end'},v*100+'%')}
+ el(svg,'text',{x:x(.5),y:H-2,'text-anchor':'middle'},'Model said');el(svg,'text',{x:x(0)+6,y:y(1)+14},'How often it happened');
+ $('calN').textContent=`${bins.reduce((s,b)=>s+b[2],0).toLocaleString('en-US')} sample forecasts, scored after settlement. Forecasts from the same hour are related, so this is less evidence than the count suggests.`}
+
+$('log').innerHTML=signals.map(s=>`<tr><td>${hm(s.t)}</td><td>${s.up?'Above':'Below'} ${usd(s.level)}</td><td>${(100*s.prob).toFixed(0)}%</td><td>${usd(s.close)}</td><td class="${s.won?'win':'loss'}">${s.won?'Won':'Lost'}</td></tr>`).join('');
+for(const [id,k] of [['bLive','live'],['bPaper','paper']])$(id).onclick=()=>{book=k;$('bLive').setAttribute('aria-pressed',k==='live');$('bPaper').setAttribute('aria-pressed',k==='paper');$('hypo').hidden=k!=='paper';drawPnl()};
+document.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{hours=+b.dataset.h;document.querySelectorAll('[data-h]').forEach(o=>o.setAttribute('aria-pressed',o===b));drawChart()});
+$('level').oninput=drawChart;
+const all=()=>{drawPnl();drawChart();drawCal()};
+all(); addEventListener('resize',all);
+setInterval(()=>{const last=prices.at(-1),now=Date.now(),p=last.p*(1+SIG*Math.sqrt(5/60)*gauss());
+ if(now-prices.at(-2).t>60000)prices.push({t:now,p});else{last.t=now;last.p=p}
+ if(!held&&document.activeElement.tagName!=='path')drawChart()},5000);
+</script>
+</body>
+</html>

@@ -24,7 +24,7 @@ ladder_settings <- list(
 #   candles: event, close, strike, won, end, bid, ask (YES prices in dollars; NA where a side is empty)
 ladder_kinks <- function(candles, o = ladder_settings) {
   d <- candles |> mutate(left = (close - end) %/% 60) |> filter(left %in% c(o$minutes, max(o$minutes) + 1)) |>
-    mutate(id = close * 100 + left)
+    mutate(id = close * 100 + left) |> arrange(id, strike)   # fit_ladders needs each moment's rows together
   f <- fit_ladders(d$id, d$strike, d$bid, d$ask, nu = o$nu)
   d |> inner_join(f |> filter(ok, !crossed) |> select(id, center = mean, width = sd), by = "id") |>
     mutate(z = (center - strike) / width, p_fit = shape_cdf(z, o$nu), mid = (bid + ask) / 2, gap = mid - p_fit) |>

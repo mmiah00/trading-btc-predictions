@@ -224,6 +224,8 @@ Kalshi's prices across strikes usually follow a smooth curve. E4 asks whether a 
 
 At each minute from 55 to 5 before settlement, `research/ladder/ladder.R` fits Kalshi's curve to the ladder. It then prices each strike from the curve plus how far its two neighbours sit from it, so a smooth tilt across many strikes (such as the longshot bias E9 tests) cancels out. It buys one contract on the cheap side when the gap beats the fee by a cent for two minutes in a row and the neighbours agree with each other. At most one trade per event. It uses the market test's 1,500 sampled events, February to October (`e4_kink` in the registry).
 
+**Result (December 27, 2026): rejected, not decisively.** Out-of-line strikes were rare: 122 trades in 1,497 events, +3.1¢ per contract after fees with an interval from −2.9 to +9.3¢. It held a minute later (+2.5¢) and in both halves, but there were too few trades to tell. Checking it properly needs more events, under a new registry row.
+
 Tests: `Rscript research/ladder/tests/test_ladder.R`
 
 ## Skew: are BTC's moves lopsided?
