@@ -21,6 +21,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveFeed"] }],
   "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "where-btc-reports" }],
+  // Tells the relay's watch when a new version (a deploy, or a changed secret) has restarted it.
+  "version_metadata": { "binding": "VERSION" },
   "vars": {
     // Kalshi strike levels and settlement values stay out until written approval.
     "KALSHI_FIELDS": "withhold"

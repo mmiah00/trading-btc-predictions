@@ -26,6 +26,8 @@ export interface Env {
   KALSHI_FIELDS?: string;
   // A healthchecks.io check's ping URL: the relay checks in every 5 minutes, and says when visitors see a problem.
   WATCH_PING_URL?: string;
+  // Which Worker version is running (wrangler.jsonc, "version_metadata"): a new one tells the watch it restarted.
+  VERSION?: { id: string };
 }
 
 const REPORTS = { "portfolio.json": reportFiles.portfolio, "calibration.json": reportFiles.calibration } as const;
@@ -132,10 +134,10 @@ export class LiveFeed extends DurableObject<Env> {
         if (m) this.latest.set(kind, m);
       }
       this.ticks = JSON.parse(saved.get("ticks") ?? "[]") as string[];
-      // Waking from hibernation keeps the connections; a restart, or being unloaded with nothing connected, starts cold.
       const now = Date.now();
       const watching = saved.get("watch");
-      this.watch = new Watch(watching ? (JSON.parse(watching) as Saved) : undefined, now, ctx.getWebSockets().length === 0);
+      const coldStart = ctx.getWebSockets().length === 0; // waking from hibernation, or a deploy, keeps them
+      this.watch = new Watch(watching ? (JSON.parse(watching) as Saved) : undefined, now, coldStart, env.VERSION?.id);
       if (ctx.getWebSockets("publisher").length) this.watch.publisherConnected(now);
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(nextCheck(now));
     });

@@ -13,6 +13,7 @@ type Status = {
   forecast: string;
   ages: Record<string, number | null>;
   alert: { ok: boolean; problems: string[] };
+  lastCheckIn: { at: string; ok: boolean } | null;
   lastTwoWeeks: Record<string, { count: number; minutes: number; unexplainedMinutes: number }>;
   incidents: Incident[];
 };
@@ -43,6 +44,11 @@ console.log(
     `paper record ${fmt(a.portfolioMinutes, "min")}, calibration ${fmt(a.calibrationHours, "h")}.`,
 );
 console.log(s.alert.ok ? "Alert: none." : `ALERT:\n${s.alert.problems.map((p) => `  ${p}`).join("\n")}`);
+console.log(
+  s.lastCheckIn
+    ? `Last check-in with healthchecks.io: ${when(s.lastCheckIn.at)} (${s.lastCheckIn.ok ? "ok" : "reported a problem"}).`
+    : "No check-in with healthchecks.io yet (npm run preview:alerts sets it up).",
+);
 
 const kinds = Object.entries(s.lastTwoWeeks);
 if (!kinds.length) console.log("\nThe last two weeks: nothing a visitor would have noticed.");

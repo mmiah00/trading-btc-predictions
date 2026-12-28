@@ -177,6 +177,25 @@ describe("explanations", () => {
     expect(last.status(m(5)).ages.forecastSeconds).toBe(240);
   });
 
+  it("treats a new version as a restart even with the connections kept, so it doesn't invent a gap", () => {
+    // What happened on December 28 at 20:55: the minute's save, then 40 s later a setting changed, which restarts the
+    // relay with the publisher still connected; forecasts went on every second.
+    const w = new Watch(undefined, T0, true, "v1");
+    w.publisherConnected(T0);
+    feed(w, 1, 65);
+    const saved = JSON.parse(JSON.stringify(w.save())) as Saved;
+    const next = new Watch(saved, s(105), false, "v2");
+    next.publisherConnected(s(105));
+    feed(next, 105, 200);
+    expect(next.status(s(200)).incidents).toEqual([]);
+    expect(next.save().starts).toEqual([T0, s(105)]);
+    // The same version waking from hibernation carries on from the saved times: that gap was real.
+    const woke = new Watch(saved, s(105), false, "v1");
+    woke.publisherConnected(s(105));
+    feed(woke, 105, 200);
+    expect(woke.status(s(200)).incidents.find((i) => i.kind === "delayed")).toMatchObject({ start: "2026-12-28T20:01:10Z", end: "2026-12-28T20:01:45Z" });
+  });
+
   it("doesn't count waking from hibernation as a restart", () => {
     const saved: Saved = { since: m(-600), starts: [m(-600)], incidents: [] };
     expect(new Watch(saved, T0, false).save().starts).toEqual([m(-600)]);

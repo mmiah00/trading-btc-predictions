@@ -54,6 +54,7 @@ export type Saved = {
   engine?: string;
   publisher?: boolean;
   pinged?: { at: number; ok: boolean };
+  version?: string; // the Worker version that saved it
 };
 
 const etParts = new Intl.DateTimeFormat("en-US", {
@@ -86,14 +87,19 @@ export class Watch {
   // When this copy began watching: messages are timed from here until the first of each arrives.
   private readonly baseline: number;
   pinged = { at: 0, ok: true }; // the last check-in with the alert service
+  private readonly version: string | undefined;
 
-  // `coldStart`: this copy began with no connections, after a restart or after Cloudflare unloaded the relay because
-  // nothing was connected. It counts as a restart only if the publisher was connected when it went down (a deploy,
-  // or Cloudflare moving it): then data was flowing until now. Otherwise the publisher was already gone, and the
-  // record carries on from the saved arrival times. Waking from hibernation keeps the connections: not a cold start.
-  constructor(saved: Saved | undefined, now: number, coldStart = true) {
+  // A restart (a deploy or a setting changed, which Cloudflare does keeping the connections open, or Cloudflare
+  // moving the relay) means data was flowing until now: the record starts timing afresh. Two other ways this copy
+  // can begin carry on from the saved arrival times instead, as the gaps they show are real:
+  //   - waking from hibernation, which happens only after 10 seconds with no message;
+  //   - starting cold (`coldStart`, no connections) after Cloudflare unloaded the relay with nothing connected.
+  // `version` is the Worker version: a new one is a restart.
+  constructor(saved: Saved | undefined, now: number, coldStart = true, version?: string) {
     this.since = saved?.since ?? now;
-    const restarted = !saved || (coldStart && saved.publisher !== false);
+    this.version = version;
+    const restarted =
+      !saved || (version !== undefined && saved.version !== version) || (coldStart && saved.publisher !== false);
     this.starts = restarted ? [...(saved?.starts ?? []), now] : saved.starts;
     this.incidents = saved?.incidents ?? [];
     if (saved && !restarted) {
@@ -255,6 +261,7 @@ export class Watch {
         calibrationHours: age(this.reports.calibration, 3_600_000),
       },
       alert: this.alert(now),
+      lastCheckIn: this.pinged.at ? { at: iso(this.pinged.at), ok: this.pinged.ok } : null,
       lastTwoWeeks: totals,
       incidents: recent
         .slice()
@@ -282,6 +289,7 @@ export class Watch {
       ...(this.engine ? { engine: this.engine } : {}),
       publisher: this.publisher,
       pinged: this.pinged,
+      ...(this.version ? { version: this.version } : {}),
     };
   }
 
