@@ -458,7 +458,8 @@ Start with 1, then 3. The chart is the hardest part and will test whether the da
       - a viewer received everything;
       - R's upload was saved and served back unchanged, and a bad file and a wrong token were refused;
       - with the relay stopped and restarted, the publisher tried again after 1, 2, 4 and 8 seconds, then reconnected and sent the full state.
-- **Private run on real data (8), started December 28:** two weeks on the private preview. Done when nothing restricted has reached a visitor, and every problem a visitor would have seen is explained.
+- **Private run on real data (8), started December 28:** two weeks on the private preview, from when the watch went online (20:46 UTC, December 28) to January 11, 2027. Done when nothing restricted has reached a visitor, and every problem a visitor would have seen is explained.
+  - **Online (December 28):** the Worker with the watch deployed; `npm run preview:check` still passed. The publisher stayed connected through the deploy, with nothing refused. `npm run preview:status` showed the publisher connected, the forecast live and no problems. The alert starts once `WATCH_PING_URL` is set.
   - **The watch (`worker/watch.ts`):** the relay records each moment a visitor would have seen a problem, using the page's own limits (`src/lib/freshness.ts`):
     - no forecast for 5 seconds ("Delayed"), or the forecast off;
     - no price for 60 seconds;
