@@ -312,7 +312,7 @@ Treat a disconnected socket as stale too. A visitor's clock may be wrong, so est
 - **Signal markers** are focusable, have text labels, and use shape and fill as well as color.
 - **State** stays local: book tab, history range, level. No state library is needed.
 - **Empty states** matter. The live tab has no data until you trade real money, so show "No live trades yet" and not a row of zeros.
-- **Price resolution:** the 24-hour line is the settlement index in 5-minute steps, from the recorder's files; live ticks are appended to it. The older part of the line will look smoother than the newest part.
+- **Price resolution:** the 24-hour line is the exchanges' price in 5-minute steps, from the recorder's files (not the settlement index, since December 29: it needs a licence to show); live ticks are appended to it. The older part of the line will look smoother than the newest part.
 - **Redraw cost:** the forecast changes every second, so memoize the history line.
 
 ### Current price
@@ -346,15 +346,15 @@ export function CurrentPrice({ tick, now }: { tick?: Tick; now: number }) {
 
 - Pass `live.ticks.at(-1)` and a clock that advances every second.
 - Grey out the price when it is delayed.
-- This is the middle of three exchanges' prices, not the settlement index your model targets. Say so in "How it works". It can differ slightly from the center of the forecast.
+- This is the middle of three exchanges' prices, not the settlement index your model targets. Say so in "How it works". Since December 29 the forecast is centered on this price too, so the page never shows the index; the settlement can differ slightly from it.
 
 ## 9. Publishers
 
 Both run on the server beside the recorder and paper trading (`publisher/README.md`). Neither shares a process with trading, and neither can be reached from outside: they only connect out.
 
 **Live publisher (C++, `publisher/live/`).** Follows the recorder's files as they are written:
-- the relayed index (the forecast's center, the settlement prints, the 24-hour line);
-- Kraken's, Gemini's and Bitstamp's best quotes (the page's price).
+- Kraken's, Gemini's and Bitstamp's best quotes: the page's price, the forecast's center, the final minute's "prints" (sampled once a second) and the 24-hour line.
+- Not the settlement index Kalshi relays (until December 29 it was the center and the 24-hour line). Showing it needs a CF Benchmarks licence, and Kalshi's terms limit sharing what its API sends (`docs/APPROVALS.md`, kept local). Paper trading and the engine still center on it.
 
 The model's forecast comes from `publisher/forecast.R`, which runs paper trading's model every 5 minutes. Between runs the publisher carries it forward second by second with the pricing core, including the settlement average in the final minute. It sends:
 - the forecast every second;
@@ -503,7 +503,7 @@ Logged as **Decision 77** in `docs/COMPLETE-PLAN.md` (December 28, 2026): the da
 
 ## 14. Choices still yours
 
-1. Show results in dollars, or as a percentage of bankroll (which hides account size)?
-2. Show the live forecast publicly, or only after settlement?
-3. Domain name, and whether the site mentions Kalshi by name (ask them).
+1. ~~Show results in dollars, or as a percentage of bankroll?~~ Decided December 29, 2026: as a percentage of the bankroll ($25, Decision 69). Only percentages are published; dollars never reach a browser.
+2. ~~Show the live forecast publicly, or only after settlement?~~ Decided December 29, 2026: publicly, live. Delaying it, or showing it only after settlement, stays the fallback if it starts costing the trading its edge.
+3. ~~Domain name, and whether the site mentions Kalshi by name.~~ Decided December 29, 2026: no domain for now (the workers.dev address). Kalshi isn't named unless Kalshi approves in writing: its Developer Agreement (§6.4) requires prior written approval for public statements relating to Kalshi. The Section 2 items are the owner's own due diligence; the concerns found so far, with links to each set of terms, are in `docs/APPROVALS.md` (kept local).
 4. ~~Where the page's Bitcoin price comes from.~~ Decided December 28, 2026: the exchange feeds the recorder already streams (the middle of Kraken's, Gemini's and Bitstamp's quotes). Check each exchange's terms before going public (Section 2).

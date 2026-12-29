@@ -1,8 +1,11 @@
 // The dashboard's live publisher (dashboard-build-plan.md, milestone 7). Runs on the server beside the recorder and
 // paper trading, reads only their files, and sends the page its messages through the Worker (/publish):
-//   forecast  every second: the model's settlement distribution around the relayed index (publisher/forecast.R)
-//   tick      every 10 seconds: the middle of Kraken's, Gemini's and Bitstamp's prices
-//   history   every 5 minutes: the index over the past 24 hours
+//   forecast  every second: the model's settlement distribution (publisher/forecast.R), centered on the exchanges'
+//             price: the middle of Kraken's, Gemini's and Bitstamp's
+//   tick      every 10 seconds: the exchanges' price
+//   history   every 5 minutes: the exchanges' price over the past 24 hours
+// The page never gets the settlement index Kalshi relays (it needs a licence to show; docs/APPROVALS.md). Paper
+// trading and the engine still center on it, so the page's center can differ from theirs by a few dollars.
 //   signals   every minute: the past day's settled paper trades (publisher/reports.R)
 // It never shares a process with trading and connects out only, so nothing on the site can reach it.
 //
@@ -31,7 +34,7 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
 namespace {
-constexpr int64_t kCenterMaxAgeNs = 10'000'000'000;  // as predict.R: an older index isn't used
+constexpr int64_t kCenterMaxAgeNs = 10'000'000'000;  // as predict.R does with the index: an older price isn't used
 
 struct Options {
     std::string data, state;
@@ -59,25 +62,28 @@ bool due(int64_t last, int64_t now, int64_t period) { return last < 0 || now / p
 class Publisher {
 public:
     explicit Publisher(const Options& o)
-        : state_(o.state), i5_(o.data, "kalshi_index_5hz"), i1_(o.data, "kalshi_index"), kraken_(o.data, "kraken_bbo"),
-          gemini_(o.data, "gemini_bbo"), bitstamp_(o.data, "bitstamp_book") {}
+        : state_(o.state), kraken_(o.data, "kraken_bbo"), gemini_(o.data, "gemini_bbo"), bitstamp_(o.data, "bitstamp_book") {}
 
-    // Reads the recorder's files up to `now_ms`: a day of the 1-second index for the history, a little of the rest.
+    // Reads the recorder's files up to `now_ms`: a day of Kraken's quotes for the 24-hour line (its first day of
+    // points is Kraken's price alone; Bitstamp's book is too big to read a day of at each start), a little of the
+    // rest.
     void start(int64_t now_ms) {
-        i1_.start_at(now_ms - Market::kKeepMs);
-        for (auto* t : {&i5_, &kraken_, &gemini_, &bitstamp_}) t->start_at(now_ms - 120'000);
+        kraken_.start_at(now_ms - Market::kKeepMs);
+        for (auto* t : {&gemini_, &bitstamp_}) t->start_at(now_ms - 120'000);
         catch_up(now_ms * 1'000'000);
-        log_line("read the recorder's files: index " + (market_.center(now_ms * 1'000'000, kCenterMaxAgeNs) ? std::string("fresh") : "not fresh") +
-                 ", " + std::to_string(market_.history(now_ms).size()) + " history points");
+        log_line("read the recorder's files: price " +
+                 (market_.exchange_price(now_ms * 1'000'000, nullptr, kCenterMaxAgeNs) ? std::string("fresh") : "not fresh") + ", " +
+                 std::to_string(market_.exchange_history(now_ms).size()) + " history points");
     }
 
     void catch_up(int64_t until_ns) {
-        i5_.poll(until_ns, [&](int64_t r, std::string_view l) { market_.index5(r, l); });
-        i1_.poll(until_ns, [&](int64_t r, std::string_view l) { market_.index1(r, l); });
         kraken_.poll(until_ns, [&](int64_t r, std::string_view l) { market_.quote(Venue::Kraken, r, l); });
         gemini_.poll(until_ns, [&](int64_t r, std::string_view l) { market_.quote(Venue::Gemini, r, l); });
         bitstamp_.poll(until_ns, [&](int64_t r, std::string_view l) { market_.quote(Venue::Bitstamp, r, l); });
     }
+
+    // Records the exchanges' price for second `now_ms`, every second whether or not anything is sent.
+    void sample(int64_t now_ms) { market_.sample(now_ms, kCenterMaxAgeNs); }
 
     // The messages due at `now_ms`, a whole second. `everything` after (re)connecting, so the relay has the full state.
     std::vector<std::string> step(int64_t now_ms, bool everything) {
@@ -85,19 +91,19 @@ public:
         std::vector<std::string> out;
         const int64_t now_ns = now_ms * 1'000'000;
         if (everything || due(last_history_, now_ms, Market::kStepMs)) {
-            auto points = market_.history(now_ms);
+            auto points = market_.exchange_history(now_ms);
             if (!points.empty()) out.push_back(history_message(now_ms, points)), last_history_ = now_ms;
         }
         if ((everything || due(last_signals_, now_ms, 60'000)) && signals_) out.push_back(*signals_), last_signals_ = now_ms;
-        if (auto center = market_.center(now_ns, kCenterMaxAgeNs)) {
-            // Without a fresh index there is no forecast at all, so the page says "Delayed".
-            last_forecast_ = make_forecast(params_ ? &*params_ : nullptr, *center, now_ms, market_.window_prints(now_ms));
+        if (auto center = market_.exchange_price(now_ns, nullptr, kCenterMaxAgeNs)) {
+            // Without a fresh price there is no forecast at all, so the page says "Delayed".
+            last_forecast_ = make_forecast(params_ ? &*params_ : nullptr, *center, now_ms, market_.exchange_window(now_ms));
             out.push_back(forecast_message(last_forecast_));
         } else {
             last_forecast_ = {};
         }
         if (everything || due(last_tick_, now_ms, 10'000)) {
-            if (auto price = market_.exchange_price(now_ns, &venues_)) out.push_back(tick_message(now_ms, *price, market_.change24h_pct(now_ms))), last_tick_ = now_ms;
+            if (auto price = market_.exchange_price(now_ns, &venues_)) out.push_back(tick_message(now_ms, *price, market_.exchange_change24h_pct(now_ms))), last_tick_ = now_ms;
         }
         return out;
     }
@@ -105,8 +111,8 @@ public:
     // One line a minute for the journal.
     std::string summary(int64_t now_ms) const {
         std::ostringstream s;
-        const int64_t c = market_.center_recv_ns();
-        s << "index " << (c ? std::to_string((now_ms * 1'000'000 - c) / 1'000'000'000) + " s old" : "missing");
+        const int64_t c = market_.newest_quote_ns();
+        s << "price " << (c ? std::to_string((now_ms * 1'000'000 - c) / 1'000'000'000) + " s old" : "missing");
         s << "; forecast " << (last_forecast_.quantiles.empty() ? "off" : "v" + last_forecast_.version + " " + last_forecast_.engine);
         if (params_) s << " (model run " << (now_ms - params_->made_ms) / 1000 << " s ago)";
         s << "; price from " << venues_ << " exchanges; signals " << (signals_ ? "ready" : "missing");
@@ -139,7 +145,7 @@ private:
 
     std::string state_;
     Market market_;
-    StreamTail i5_, i1_, kraken_, gemini_, bitstamp_;
+    StreamTail kraken_, gemini_, bitstamp_;
     std::optional<Params> params_;
     std::optional<std::string> signals_;
     std::optional<fs::file_time_type> params_mtime_, signals_mtime_;
@@ -235,7 +241,7 @@ int main(int argc, char** argv) {
         asio::steady_timer timer(io);
         int64_t last = -1;
         for (;;) {
-            // 150 ms after each second, so this second's index prints have had a moment to arrive.
+            // 150 ms after each second, so this second's quotes have had a moment to arrive.
             const int64_t now = wall_ms();
             timer.expires_after(std::chrono::milliseconds(1000 - now % 1000 + 150));
             co_await timer.async_wait(asio::use_awaitable);
@@ -248,6 +254,7 @@ int main(int argc, char** argv) {
                 co_return;
             }
             pub.catch_up(t * 1'000'000);
+            pub.sample(second);
             if (!relay || relay->open()) {  // while it isn't, nothing is sent; the full state goes out on connecting
                 for (auto& m : pub.step(second, everything)) {
                     if (relay) relay->send(std::move(m));

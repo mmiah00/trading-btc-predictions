@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { dayOpen, nyDate, type Portfolio } from "../../data/schema.ts";
-import { ago, dateLabel, dayET, money, timeET } from "../../lib/format.ts";
+import { ago, dateLabel, dayET, percent, timeET } from "../../lib/format.ts";
 import { PORTFOLIO_LATE_MS } from "../../lib/freshness.ts";
 import { ChartFrame } from "../shared/ChartFrame.tsx";
 import { Numbers } from "../shared/Numbers.tsx";
@@ -19,8 +19,8 @@ const BOOKS = [
 ] as const;
 
 const about: Record<Which, string> = {
-  live: "Real money, after fees.",
-  paper: "The same signals, traded on paper after the same fees. No money at risk.",
+  live: "Real money, after fees, as a percentage of the bankroll.",
+  paper: "The same signals, traded on paper after the same fees, as a percentage of the bankroll. No money at risk.",
 };
 
 // The standard notice for simulated results, shown with the paper record.
@@ -100,8 +100,8 @@ export function PortfolioSection({ portfolio, error, now }: { portfolio?: Portfo
                   height={height}
                   points={points}
                   fall={fall}
-                  fallUsd={book.summary.maxDrawdownUsd}
-                  label={`Running total of ${which} results after fees, by day, ${span}. It ends at ${money(book.summary.netUsd, 2, true)}.`}
+                  fallPct={book.summary.maxDrawdownPct}
+                  label={`Running total of ${which} results after fees, in percent of the bankroll, by day, ${span}. It ends at ${percent(book.summary.netPct, 2, true)}.`}
                 />
               )}
             </ChartFrame>
@@ -118,8 +118,8 @@ export function PortfolioSection({ portfolio, error, now }: { portfolio?: Portfo
                     <tr key={p.t}>
                       <td>{dateLabel(p.t)}{p.open ? " (so far)" : ""}</td>
                       <td>{p.events}</td>
-                      <td>{money(p.netUsd, 2, true)}</td>
-                      <td>{money(p.total, 2, true)}</td>
+                      <td>{percent(p.netPct, 2, true)}</td>
+                      <td>{percent(p.total, 2, true)}</td>
                     </tr>
                   ))}
                 </tbody>

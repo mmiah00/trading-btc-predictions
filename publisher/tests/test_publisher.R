@@ -13,7 +13,7 @@ test_that("shape_z is the inverse of the model's shape", {
   }
 })
 
-test_that("a book counts events by New York day, sums an event's trades and matches its summary", {
+test_that("a book counts events by New York day, sums an event's trades and matches its summary, in % of the bankroll", {
   d <- rbind(trade(t0 - 3600, cost = 0.4), trade(t0 - 3600, cost = 0.6), trade(t0, side = "NO", cost = 0.3), trade(t0 + 3600, cost = 0.9))
   values <- data.frame(event = unique(d$event), close = unique(d$close), value = c(48300, 48300, 48100))
   s <- score_trades(d, values)
@@ -21,13 +21,18 @@ test_that("a book counts events by New York day, sums an event's trades and matc
   b <- book(s, t0 + 3600)
   expect_equal(b$days$date, c("2026-12-27", "2026-12-28"))   # 11 PM ET belongs to the 27th, midnight to the 28th
   expect_equal(b$days$events, c(1, 2))
-  expect_equal(b$days$netUsd, c(1, round(-0.3 - 0.9, 2)))    # both trades of the first hour: +0.6 and +0.4
-  expect_equal(b$summary$events, 3); expect_equal(b$summary$netUsd, sum(b$days$netUsd))
-  expect_null(b$summary$ci95Usd)                              # too few events for a range
-  expect_equal(b$summary$maxDrawdownUsd, 1.2)                 # from +1 down to -0.2
+  # Dollars over the $25 bankroll (no bankroll logged): both trades of the first hour, +$0.60 and +$0.40, are +4%.
+  expect_equal(b$days$netPct, c(4, round(100 * (-0.3 - 0.9) / 25, 2)))
+  expect_equal(b$summary$events, 3); expect_equal(b$summary$netPct, sum(b$days$netPct))
+  expect_null(b$summary$ci95Pct)                              # too few events for a range
+  expect_equal(b$summary$maxDrawdownPct, 4.8)                 # from +4% down to -0.8% ($1.20 of $25)
+  expect_null(b$summary$netUsd)                               # no dollars anywhere in the book
   expect_equal(book(s, t0 - 3600)$summary$events, 1)          # nothing after the settlement it is told
   e <- book(s[0, ], t0)
-  expect_equal(e$summary$events, 0); expect_null(e$summary$meanPerEventUsd); expect_equal(length(e$days), 0)
+  expect_equal(e$summary$events, 0); expect_null(e$summary$meanPerEventPct); expect_equal(length(e$days), 0)
+  # A logged bankroll is used: the same +$1 on a $50 bankroll is +2%.
+  d$bankroll <- 50
+  expect_equal(book(score_trades(d, values), t0 - 3600)$days$netPct, 2)
 })
 
 test_that("the record waits for every trade's settlement value", {

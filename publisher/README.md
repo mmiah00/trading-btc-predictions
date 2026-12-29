@@ -12,12 +12,14 @@ What the dashboard shows comes from here. They run on the server beside the reco
 
 `forecast.R` runs the model exactly as paper trading's `predict.R` does (same model file, candles, calendar and relayed index) and writes `forecast.json`: the variance of the log change to the settlement, the width and tail corrections for this hour, and the shape's quantiles. It runs from 60 to 5 minutes before each hour and logs every forecast to `forecast_log.csv` for the calibration report.
 
-The live publisher turns that into the page's forecast every second, around the newest relayed index. Between R's runs it uses the pricing core: a constant variance per second, chosen so the pricing core gives R's variance at R's moment, and the settlement's 60-print average, which makes it narrow properly in the final minute as the prints that count arrive. Checked on December 27's files: at 15:05:25 the width was $266.08 against R's $267.11 for 25 seconds earlier.
+The live publisher turns that into the page's forecast every second. It centers the forecast on the exchanges' price, the middle of Kraken's, Gemini's and Bitstamp's quotes, not on the settlement index Kalshi relays: the index needs a licence to show (`docs/APPROVALS.md`, kept local). Paper trading and the engine still center on the index, so the page's center can be a few dollars from theirs.
+
+Between R's runs it uses the pricing core: a constant variance per second, chosen so the pricing core gives R's variance at R's moment, and the settlement's 60-print average, which makes it narrow properly in the final minute. The "prints" there are the exchanges' price, sampled once a second. Checked on December 27's files, centered on the index as it was then: at 15:05:25 the width was $266.08 against R's $267.11 for 25 seconds earlier. The width scales with the center, so a few dollars between the two prices changes it by about 0.01%.
 
 - No forecast for over 11 minutes (two runs missed): the page shows the forecast as off.
-- No relayed index for 10 seconds: no forecast is sent, and the page says "Delayed".
+- No exchange quote for 10 seconds: no forecast is sent, and the page says "Delayed".
 - An hour with a scheduled release: shown as halted, as paper trading skips it.
-- The page's price is the middle of Kraken's, Gemini's and Bitstamp's quotes from the last 30 seconds. The 24-hour line and change come from the settlement index.
+- The page's price is the middle of Kraken's, Gemini's and Bitstamp's quotes from the last 30 seconds. The 24-hour line and change come from the same price. At each start the publisher reads a day of Kraken's quotes to rebuild the line (Bitstamp's book is too big to read a day of each time), so after a restart the older points are Kraken's price alone. The publisher never reads the index.
 
 ## Build, test and try it
 

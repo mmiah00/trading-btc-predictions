@@ -1,9 +1,11 @@
 #pragma once
-// What the publisher knows about the market, from the recorder's lines:
-//   kalshi_index_5hz   the index Kalshi relays, up to five times a second: the forecast's center (as predict.R uses it)
-//   kalshi_index       the same index once a second, stamped to the second: the settlement prints, the 24-hour
-//                      history and the 24-hour change
-//   kraken_bbo, gemini_bbo, bitstamp_book   best bid and ask on three exchanges: the page's headline price
+// What the publisher and the engine know about the market, from the recorder's lines:
+//   kalshi_index_5hz   the index Kalshi relays, up to five times a second: the engine's center (as predict.R uses it)
+//   kalshi_index       the same index once a second, stamped to the second: the engine's settlement prints
+//   kraken_bbo, gemini_bbo, bitstamp_book   best bid and ask on three exchanges: the exchanges' price
+// The public page shows only the exchanges' price, and views made from it (its forecast's center, settlement window,
+// 24-hour line and change): the settlement index needs a licence to show (docs/APPROVALS.md). The engine keeps
+// using the index.
 #include <array>
 #include <cstdint>
 #include <map>
@@ -28,8 +30,20 @@ public:
     std::optional<double> center(int64_t now_ns, int64_t max_age_ns) const;
     int64_t center_recv_ns() const { return center_ns_; }
 
-    // The middle of the exchanges' prices: the median of the mids quoted in the last 30 seconds.
-    std::optional<double> exchange_price(int64_t now_ns, int* venues = nullptr) const;
+    // The middle of the exchanges' prices: the median of the mids quoted within `max_age_ns` (30 seconds unless
+    // given).
+    std::optional<double> exchange_price(int64_t now_ns, int* venues = nullptr, int64_t max_age_ns = kQuoteFreshNs) const;
+    int64_t newest_quote_ns() const;
+
+    // The exchanges' price as the page's settlement prints: `sample` records it at each whole second (from quotes
+    // within `max_age_ns`), and `exchange_window` sums the samples in the next settlement's window, as
+    // `window_prints` does the index's.
+    void sample(int64_t now_ms, int64_t max_age_ns);
+    std::pair<double, int> exchange_window(int64_t now_ms) const;
+    // The exchanges' price every 5 minutes over 24 hours (its first quote in each step), and its change over 24
+    // hours in percent, as `history` and `change24h_pct` give the index's.
+    std::vector<std::pair<int64_t, double>> exchange_history(int64_t now_ms) const;
+    std::optional<double> exchange_change24h_pct(int64_t now_ms) const;
 
     // Index prints stamped from `first_ms` to `last_ms`, both whole seconds: their sum and count.
     std::pair<double, int> prints(int64_t first_ms, int64_t last_ms) const;
@@ -52,4 +66,6 @@ private:
     int64_t last_print_ms_ = 0;
     double last_print_ = 0;
     std::array<std::pair<double, int64_t>, 3> mids_{};  // value, received
+    std::map<int64_t, double> ex_prints_;  // second → the exchanges' price sampled then, the last few minutes
+    std::map<int64_t, double> ex_steps_;   // 5-minute step → the exchanges' price at its first quote, the last 25 hours
 };

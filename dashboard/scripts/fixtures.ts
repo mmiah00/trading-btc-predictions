@@ -140,6 +140,11 @@ function signals(at: (t: number) => number, generatedAt: number, keepKalshi: boo
 // `days` full New York days ending the day before `today`, then `today` so
 // far: `todayHours` settlements (12 AM onward). Today's draws come last, so
 // the full days are the same whatever todayHours is.
+// Results are drawn in dollars per event and published as percentages of a $25
+// bankroll (the paper account's, Decision 69), as R does.
+const BANKROLL = 25;
+const pct = (usd: number) => cents((usd / BANKROLL) * 100);
+
 export function book(seed: number, days: number, edge: number, losingTail = 0, todayHours = 0, today = "2026-12-27"): Book {
   const { u, gauss } = random(seed);
   const end = Date.parse(`${today}T00:00:00Z`) - 24 * HOUR;
@@ -148,34 +153,34 @@ export function book(seed: number, days: number, edge: number, losingTail = 0, t
   for (let i = days - 1; i >= 0; i--) {
     const events = 6 + Math.floor(u() * 14);
     const mean = i < losingTail ? -0.1 : edge;
-    const xs = Array.from({ length: events }, () => cents(mean + 0.42 * gauss()));
+    const xs = Array.from({ length: events }, () => pct(mean + 0.42 * gauss()));
     const sum = () => cents(xs.reduce((a, b) => a + b, 0));
-    if (i < losingTail && sum() >= 0) xs[events - 1] = cents(xs[events - 1]! - sum() - 0.05); // force a losing day
+    if (i < losingTail && sum() >= 0) xs[events - 1] = cents(xs[events - 1]! - sum() - pct(0.05)); // force a losing day
     perEvent.push(...xs);
-    rows.push({ date: iso(end - i * 24 * HOUR).slice(0, 10), events, netUsd: sum() });
+    rows.push({ date: iso(end - i * 24 * HOUR).slice(0, 10), events, netPct: sum() });
   }
   if (todayHours > 0) {
     const events = 1 + Math.floor((u() * 14 * todayHours) / 24);
     const mean = losingTail ? -0.1 : edge;
-    const xs = Array.from({ length: events }, () => cents(mean + 0.42 * gauss()));
+    const xs = Array.from({ length: events }, () => pct(mean + 0.42 * gauss()));
     perEvent.push(...xs);
-    rows.push({ date: today, events, netUsd: cents(xs.reduce((a, b) => a + b, 0)) });
+    rows.push({ date: today, events, netPct: cents(xs.reduce((a, b) => a + b, 0)) });
   }
   return { days: rows, summary: summarize(rows, perEvent) };
 }
 
-// What R will compute: totals, mean per event with a 95% range, largest fall from a peak.
+// What R will compute: totals, mean per event with a 95% range, largest fall from a peak (all in percent).
 function summarize(days: Book["days"], perEvent: number[]): Book["summary"] {
   const events = days.reduce((n, d) => n + d.events, 0);
-  const netUsd = cents(days.reduce((n, d) => n + d.netUsd, 0));
-  let cum = 0, peak = 0, maxDrawdownUsd = 0;
-  for (const d of days) { cum += d.netUsd; peak = Math.max(peak, cum); maxDrawdownUsd = Math.max(maxDrawdownUsd, peak - cum); }
-  if (events === 0) return { netUsd: 0, events: 0, meanPerEventUsd: null, ci95Usd: null, maxDrawdownUsd: 0 };
-  const mean = netUsd / events;
+  const netPct = cents(days.reduce((n, d) => n + d.netPct, 0));
+  let cum = 0, peak = 0, maxDrawdownPct = 0;
+  for (const d of days) { cum += d.netPct; peak = Math.max(peak, cum); maxDrawdownPct = Math.max(maxDrawdownPct, peak - cum); }
+  if (events === 0) return { netPct: 0, events: 0, meanPerEventPct: null, ci95Pct: null, maxDrawdownPct: 0 };
+  const mean = netPct / events;
   const sd = Math.sqrt(perEvent.reduce((s, x) => s + (x - mean) ** 2, 0) / Math.max(perEvent.length - 1, 1));
   const half = 1.96 * sd / Math.sqrt(events);
   const r4 = (x: number) => Math.round(x * 10000) / 10000;
-  return { netUsd, events, meanPerEventUsd: r4(mean), ci95Usd: [r4(mean - half), r4(mean + half)], maxDrawdownUsd: cents(maxDrawdownUsd) };
+  return { netPct, events, meanPerEventPct: r4(mean), ci95Pct: [r4(mean - half), r4(mean + half)], maxDrawdownPct: cents(maxDrawdownPct) };
 }
 
 const emptyBook: Book = { days: [], summary: summarize([], []) };

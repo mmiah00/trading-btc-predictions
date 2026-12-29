@@ -24,8 +24,9 @@ export function HowItWorks() {
         ))}
       </ol>
       <p className={styles.note}>
-        Settlement is the average of the 60 one-second index prints before each hour. The price at the top of the page is
-        a market-wide price, so it can differ slightly from the center of the forecast.
+        Settlement is the average of a reference index's 60 one-second prints before each hour. This page shows a
+        market-wide price instead (the middle of three exchanges'), and centers the forecast on it, so it can differ
+        slightly from the settlement.
       </p>
       <p className={styles.source}>
         <a href={SOURCE} target="_blank" rel="noopener noreferrer">

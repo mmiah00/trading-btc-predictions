@@ -56,6 +56,32 @@ std::optional<double> best(oj::object& book, std::string_view side) {
     }
     return std::nullopt;
 }
+
+// The values stamped from `first_ms` to `last_ms`: their sum and count.
+std::pair<double, int> sum_between(const std::map<int64_t, double>& m, int64_t first_ms, int64_t last_ms) {
+    double sum = 0;
+    int n = 0;
+    for (auto it = m.lower_bound(first_ms); it != m.end() && it->first <= last_ms; ++it) {
+        sum += it->second;
+        ++n;
+    }
+    return {sum, n};
+}
+
+// The next settlement's window (stamps T-60 to T-1 seconds) as far as `now_ms`; {0, 0} before it opens.
+std::pair<double, int> window_of(const std::map<int64_t, double>& m, int64_t now_ms) {
+    const int64_t settles = next_settlement(now_ms);
+    if (now_ms < settles - 60'000) return {0.0, 0};
+    return sum_between(m, settles - 60'000, std::min(now_ms, settles - 1000));
+}
+
+// One point per 5-minute step over the 24 hours before `now_ms`.
+std::vector<std::pair<int64_t, double>> history_of(const std::map<int64_t, double>& steps, int64_t now_ms) {
+    std::vector<std::pair<int64_t, double>> out;
+    const int64_t last = now_ms - now_ms % Market::kStepMs;
+    for (auto it = steps.lower_bound(last - 24 * 3'600'000); it != steps.end() && it->first <= last; ++it) out.push_back(*it);
+    return out;
+}
 }  // namespace
 
 void Market::index5(int64_t recv_ns, std::string_view line) {
@@ -135,6 +161,13 @@ void Market::quote(Venue venue, int64_t recv_ns, std::string_view line) {
     if (!m) return;
     auto& slot = mids_[size_t(venue)];
     if (recv_ns >= slot.second) slot = {*m, recv_ns};
+    // Quotes arrive in time order, so the first in a step gives the step's price.
+    const int64_t ms = recv_ns / 1'000'000, step = ms - ms % kStepMs;
+    if (!ex_steps_.count(step))
+        if (auto p = exchange_price(recv_ns)) {
+            ex_steps_.emplace(step, *p);
+            ex_steps_.erase(ex_steps_.begin(), ex_steps_.lower_bound(ms - kKeepMs));
+        }
 }
 
 std::optional<double> Market::center(int64_t now_ns, int64_t max_age_ns) const {
@@ -142,10 +175,10 @@ std::optional<double> Market::center(int64_t now_ns, int64_t max_age_ns) const {
     return center_;
 }
 
-std::optional<double> Market::exchange_price(int64_t now_ns, int* venues) const {
+std::optional<double> Market::exchange_price(int64_t now_ns, int* venues, int64_t max_age_ns) const {
     std::vector<double> fresh;
     for (auto& [value, at] : mids_)
-        if (at > 0 && now_ns - at <= kQuoteFreshNs) fresh.push_back(value);
+        if (at > 0 && now_ns - at <= max_age_ns) fresh.push_back(value);
     if (venues) *venues = int(fresh.size());
     if (fresh.empty()) return std::nullopt;
     std::sort(fresh.begin(), fresh.end());
@@ -153,27 +186,33 @@ std::optional<double> Market::exchange_price(int64_t now_ns, int* venues) const 
     return n % 2 ? fresh[n / 2] : (fresh[n / 2 - 1] + fresh[n / 2]) / 2;
 }
 
-std::pair<double, int> Market::prints(int64_t first_ms, int64_t last_ms) const {
-    double sum = 0;
-    int n = 0;
-    for (auto it = prints_.lower_bound(first_ms); it != prints_.end() && it->first <= last_ms; ++it) {
-        sum += it->second;
-        ++n;
-    }
-    return {sum, n};
+int64_t Market::newest_quote_ns() const {
+    int64_t newest = 0;
+    for (auto& [value, at] : mids_) newest = std::max(newest, at);
+    return newest;
 }
 
-std::pair<double, int> Market::window_prints(int64_t now_ms) const {
-    const int64_t settles = next_settlement(now_ms);
-    if (now_ms < settles - 60'000) return {0.0, 0};
-    return prints(settles - 60'000, std::min(now_ms, settles - 1000));
+std::pair<double, int> Market::prints(int64_t first_ms, int64_t last_ms) const { return sum_between(prints_, first_ms, last_ms); }
+
+std::pair<double, int> Market::window_prints(int64_t now_ms) const { return window_of(prints_, now_ms); }
+
+std::vector<std::pair<int64_t, double>> Market::history(int64_t now_ms) const { return history_of(steps_, now_ms); }
+
+void Market::sample(int64_t now_ms, int64_t max_age_ns) {
+    const int64_t sec = now_ms - now_ms % 1000;
+    if (auto p = exchange_price(sec * 1'000'000, nullptr, max_age_ns)) ex_prints_[sec] = *p;
+    ex_prints_.erase(ex_prints_.begin(), ex_prints_.lower_bound(sec - 5 * 60'000));
 }
 
-std::vector<std::pair<int64_t, double>> Market::history(int64_t now_ms) const {
-    std::vector<std::pair<int64_t, double>> out;
-    const int64_t last = now_ms - now_ms % kStepMs;
-    for (auto it = steps_.lower_bound(last - 24 * 3'600'000); it != steps_.end() && it->first <= last; ++it) out.push_back(*it);
-    return out;
+std::pair<double, int> Market::exchange_window(int64_t now_ms) const { return window_of(ex_prints_, now_ms); }
+
+std::vector<std::pair<int64_t, double>> Market::exchange_history(int64_t now_ms) const { return history_of(ex_steps_, now_ms); }
+
+std::optional<double> Market::exchange_change24h_pct(int64_t now_ms) const {
+    auto it = ex_steps_.find(now_ms - now_ms % kStepMs - 24 * 3'600'000);
+    auto now = exchange_price(now_ms * 1'000'000);
+    if (it == ex_steps_.end() || !now) return std::nullopt;
+    return (*now / it->second - 1) * 100;
 }
 
 std::optional<double> Market::change24h_pct(int64_t now_ms) const {

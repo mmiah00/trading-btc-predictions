@@ -260,6 +260,14 @@ static std::string print_line(int64_t time_ms, double value) {
            std::to_string(time_ms) + R"(,\"id\":\"BRTI\",\"value\":\")" + v + R"(\"}"}}})";
 }
 
+// A Kraken ticker line received at `recv_ms` with its mid at `mid`.
+static std::string kraken_line(int64_t recv_ms, double mid) {
+    char b[64];
+    std::snprintf(b, sizeof b, "\"bid\":%.2f,\"ask\":%.2f", mid - 0.05, mid + 0.05);
+    return "{\"r\":" + std::to_string(recv_ms * 1'000'000) + R"(,"c":1,"d":{"channel":"ticker","type":"update","data":[{"symbol":"BTC/USD",)" + b +
+           "}]}}";
+}
+
 static void market_tests() {
     test("the relayed index is the center while it is fresh", [] {
         Market m;
@@ -319,6 +327,40 @@ static void market_tests() {
         p = m.exchange_price(1798401641000000000, &venues);
         EQ(venues, 2);
         NEAR(*p, (50156.35 + 50162.38) / 2, 1e-9);
+    });
+
+    test("the exchanges' price gives the page's history, 24-hour change and settlement window", [] {
+        // A day of Kraken quotes, one a second for the first 10 minutes of each hour.
+        Market d;
+        const int64_t start = kHour20 - 24 * 3'600'000;
+        for (int64_t t = start; t <= kHour20 + 30'000; t += 1000)
+            if ((t - start) % 3'600'000 < 600'000) d.quote(Venue::Kraken, (t + 30) * 1'000'000, kraken_line(t + 30, 40000 + double(t - start) / 3'600'000));
+        auto h = d.exchange_history(kHour20 + 30'000);
+        EQ(h.front().first, start);
+        EQ(h.back().first, kHour20);
+        EQ(h.size(), size_t(24 * 2 + 1));  // two 5-minute steps an hour have quotes; the last hour has just begun
+        NEAR(h.front().second, 40000, 0.01);
+        NEAR(h.back().second, 40024, 0.01);
+        auto ch = d.exchange_change24h_pct(kHour20 + 30'000);
+        CHECK(ch.has_value());
+        NEAR(*ch, (40024 + 30.0 / 3600 - 40000) / 40000 * 100, 1e-3);
+        CHECK(!d.exchange_change24h_pct(kHour20 + 200'000));  // no quote for over 30 seconds by then
+        CHECK(d.history(kHour20 + 30'000).empty());          // the index's views are untouched (the engine's)
+
+        // The settlement window: a sample each second, counted from T-60 s.
+        Market w;
+        const int64_t settles = kHour20 + 3'600'000;
+        for (int64_t t = settles - 70'000; t <= settles - 20'000; t += 1000) {
+            w.quote(Venue::Kraken, (t - 500) * 1'000'000, kraken_line(t - 500, 50000 + double(t - settles) / 1000));
+            w.sample(t, 10'000'000'000);
+        }
+        EQ(w.exchange_window(settles - 61'000).second, 0);   // before the window opens
+        auto [sum, n] = w.exchange_window(settles - 20'000);
+        EQ(n, 41);                                          // T-60 s to T-20 s
+        NEAR(sum / n, 50000 - 40, 1e-6);
+        w.sample(settles - 5'000, 10'000'000'000);          // the newest quote is 15.5 s old: no sample
+        EQ(w.exchange_window(settles - 5'000).second, 41);
+        CHECK(!w.window_prints(settles - 20'000).second);   // no index prints: the engine's window is separate
     });
 
     test("quotes that aren't prices are ignored", [] {

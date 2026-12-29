@@ -40,7 +40,7 @@ describe("fixtures", () => {
   it("leaves the live book empty in the no-trades state", () => {
     const p = Portfolio.parse(read("no-trades/portfolio.json"));
     expect(p.live.days).toEqual([]);
-    expect(p.live.summary.meanPerEventUsd).toBeNull();
+    expect(p.live.summary.meanPerEventPct).toBeNull();
   });
 });
 
@@ -88,12 +88,12 @@ describe("schema rejects", () => {
   it("a day after the last settlement, an off-hour or future settledThrough, or a summary that doesn't match its days", () => {
     const p = Portfolio.parse(read("normal/portfolio.json"));
     const early = clone(p);
-    early.paper.days.push({ date: "2026-12-28", events: 0, netUsd: 0 });
+    early.paper.days.push({ date: "2026-12-28", events: 0, netPct: 0 });
     expect(Portfolio.safeParse(early).success).toBe(false);
     expect(Portfolio.safeParse({ ...p, settledThrough: "2026-12-27T15:30:00Z" }).success).toBe(false);
     expect(Portfolio.safeParse({ ...p, settledThrough: "2026-12-27T16:00:00Z" }).success).toBe(false);
     const wrong = clone(p);
-    wrong.paper.summary.netUsd += 1;
+    wrong.paper.summary.netPct += 1;
     expect(Portfolio.safeParse(wrong).success).toBe(false);
   });
 

@@ -30,8 +30,9 @@ write_atomic(to_json(signals(scored, through, now)), file.path(state, "signals.j
 pf <- portfolio(scored, through, now)
 write_atomic(to_json(pf), file.path(state, "portfolio.json"))
 if (upload) upload_report("portfolio.json", file.path(state, "portfolio.json"))
-cat(sprintf("Paper record through %s: %d events, %s$%.2f.\n", iso_z(through), pf$paper$summary$events,
-            if (pf$paper$summary$netUsd < 0) "-" else "+", abs(pf$paper$summary$netUsd)))
+net_usd <- sum(scored$dollars[scored$close <= through])   # for this log only: the page gets percentages
+cat(sprintf("Paper record through %s: %d events, %s$%.2f (%+.2f%% of the bankroll).\n", iso_z(through), pf$paper$summary$events,
+            if (net_usd < 0) "-" else "+", abs(net_usd), pf$paper$summary$netPct))
 
 # Calibration once per New York day, scored on the forecasts settled before the day began.
 cal_file <- file.path(state, "calibration.json")

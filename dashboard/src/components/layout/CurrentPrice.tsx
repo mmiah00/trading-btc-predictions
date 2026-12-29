@@ -4,9 +4,9 @@ import { PRICE_DELAYED_MS } from "../../lib/freshness.ts";
 import { Panel } from "../shared/Panel.tsx";
 import styles from "./Readout.module.css";
 
-// The middle of three exchanges' prices (Kraken, Gemini, Bitstamp). It is not
-// the settlement index the model targets, so it can differ slightly from the
-// center of the forecast.
+// The middle of three exchanges' prices (Kraken, Gemini, Bitstamp): the same
+// price the forecast is centered on. Contracts settle on a separate index that
+// isn't shown here, which can differ from it by a few dollars.
 export function CurrentPrice({ tick, now, sample }: { tick?: Tick; now: number; sample: boolean }) {
   if (!tick)
     return (

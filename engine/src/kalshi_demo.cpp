@@ -413,8 +413,9 @@ struct Picks {
     std::optional<Take> take;   // the cheapest of `takes`
     std::vector<Take> takes;    // everything that can be taken, cheapest first
     std::optional<Quote> cheapest_ask;   // the lowest YES offer, any size
-    // Empty strikes $1,000 to $3,000 above the highest one with a YES bid of 2c or more, lowest first: demo bots sell
-    // YES at 1c there within seconds, which gives the cancel race a counterparty.
+    // Strikes $1,000 to $3,000 above the highest one with a YES bid of 2c or more, with no YES bid and no offer under
+    // 3c (an offer far above, e.g. 31c, is fine), lowest first: a 1c bid there is the best bid without crossing, demo
+    // bots sell YES at 1c into it late in an event, and nobody buys YES at 99c from a 1c NO bid.
     std::vector<Quote> far;
 };
 
@@ -444,7 +445,7 @@ asio::awaitable<std::optional<Picks>> pick(App& a, bool quiet = false) {
         if (q.bid_e2 && q.yes_bid_e4 >= 200) top = std::max(top, q.strike);
     }
     for (auto& q : qs)
-        if (top > 0 && !q.bid_e2 && !q.ask_e2 && q.strike >= top + 1000 && q.strike <= top + 3000) p.far.push_back(q);
+        if (top > 0 && !q.bid_e2 && (!q.ask_e2 || q.yes_ask_e4 >= 300) && q.strike >= top + 1000 && q.strike <= top + 3000) p.far.push_back(q);
     std::sort(p.far.begin(), p.far.end(), [](auto& x, auto& y) { return x.strike < y.strike; });
     if (!p.takes.empty()) p.take = p.takes.front();
     if (!quiet) {
@@ -457,7 +458,7 @@ asio::awaitable<std::optional<Picks>> pick(App& a, bool quiet = false) {
     co_return p;
 }
 
-// Where a 1c bid can rest without filling: a NO bid at 1c (a 99c YES offer) on the highest empty strike far above the
+// Where a 1c bid can rest without filling: a NO bid at 1c (a 99c YES offer) on the highest strike far above the
 // money, which nobody buys (the demo bots there sell YES at 1c late in an event, and don't buy at 99c); failing that,
 // a YES bid at 1c behind a better one, which a bot selling at 1c could still fill.
 struct Spot {
@@ -1047,14 +1048,14 @@ static asio::awaitable<int> demo_tests(App& a) {
         }
     }
 
-    // 7. A cancel racing a fill: 1c YES bids on empty strikes far above the money, which demo bots sell into late in
+    // 7. A cancel racing a fill: 1c YES bids on strikes far above the money with no bid, which demo bots sell into late in
     // an event's life (from about 20 minutes before the close; their fills come 0.3 to 1.3 s after the order), each
     // canceled after a delay spread over 0.25 to 1.5 s, until a cancel and a fill cross: the fill lands after the
     // cancel was sent, or before its update reached us. Every outcome must leave the journal agreeing with Kalshi.
     std::printf("\n7. Cancels racing fills\n");
     {
         const char* s7 = "7. cancel racing a fill";
-        if (picks->far.empty()) run.skip(s7, "no empty strikes far above the money");
+        if (picks->far.empty()) run.skip(s7, "no strikes far above the money without a bid");
         else {
             int canceled = 0, filled_first = 0, partial = 0, crossed = 0, tries = 0;
             std::vector<std::string> wrong;

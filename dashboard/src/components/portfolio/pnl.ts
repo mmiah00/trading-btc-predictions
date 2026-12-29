@@ -5,24 +5,25 @@ const DAY = 86_400_000;
 
 export const pnlHeight = (w: number) => Math.round(Math.min(320, Math.max(220, w * 0.34)));
 
-// One point per day: that day's result and the running total after it.
-// `open` marks a day still in progress (its later settlements haven't happened).
-export type PnlPoint = { t: number; events: number; netUsd: number; total: number; start?: true; open?: true };
+// One point per day: that day's result and the running total after it, in
+// percent of the bankroll. `open` marks a day still in progress (its later
+// settlements haven't happened).
+export type PnlPoint = { t: number; events: number; netPct: number; total: number; start?: true; open?: true };
 
-const toCents = (v: number) => Math.round(v * 100) / 100;
+const toHundredths = (v: number) => Math.round(v * 100) / 100;
 
-// The running total by day, starting from $0 the day before the first one, so
-// the line begins at break-even. Totals are kept to the cent. `openDate` is the
-// day still in progress, if any.
+// The running total by day, starting from 0% the day before the first one, so
+// the line begins at break-even. Totals are kept to a hundredth of a percent.
+// `openDate` is the day still in progress, if any.
 export function cumulative(days: Book["days"], openDate?: string): PnlPoint[] {
   if (days.length === 0) return [];
   let total = 0;
-  const start: PnlPoint = { t: dateTime(days[0]!.date) - DAY, events: 0, netUsd: 0, total: 0, start: true };
+  const start: PnlPoint = { t: dateTime(days[0]!.date) - DAY, events: 0, netPct: 0, total: 0, start: true };
   return [
     start,
     ...days.map((d) => {
-      total = toCents(total + d.netUsd);
-      return { t: dateTime(d.date), events: d.events, netUsd: d.netUsd, total, ...(d.date === openDate && { open: true as const }) };
+      total = toHundredths(total + d.netPct);
+      return { t: dateTime(d.date), events: d.events, netPct: d.netPct, total, ...(d.date === openDate && { open: true as const }) };
     }),
   ];
 }

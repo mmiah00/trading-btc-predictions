@@ -1,7 +1,7 @@
 import { scaleLinear, scaleUtc } from "d3-scale";
 import { area, line } from "d3-shape";
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { dateLabel, dateLong, money } from "../../lib/format.ts";
+import { dateLabel, dateLong, percent } from "../../lib/format.ts";
 import { ChartTip, type TipRow } from "../shared/ChartTip.tsx";
 import ui from "../shared/Chart.module.css";
 import { nearestDay, type PnlPoint } from "./pnl.ts";
@@ -10,14 +10,14 @@ import styles from "./Portfolio.module.css";
 type Props = {
   width: number;
   height: number;
-  points: PnlPoint[]; // from cumulative(): a $0 starting point, then one per day
+  points: PnlPoint[]; // from cumulative(): a 0% starting point, then one per day
   fall: { from: number; to: number } | null;
-  fallUsd: number; // the report's largest fall from a peak
+  fallPct: number; // the report's largest fall from a peak, in percent of the bankroll
   label: string;
 };
 
-// The running total after fees, one point per day, against break-even.
-export function PnlChart({ width, height, points, fall, fallUsd, label }: Props) {
+// The running total after fees in percent of the bankroll, one point per day, against break-even.
+export function PnlChart({ width, height, points, fall, fallPct, label }: Props) {
   const left = width < 480 ? 54 : 64, right = width - 12, top = 30, bottom = height - 28;
 
   const { x, y, yTicks, digits } = useMemo(() => {
@@ -27,7 +27,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
     const yTicks = y.ticks(height < 260 ? 4 : 5);
     const step = yTicks.length > 1 ? yTicks[1]! - yTicks[0]! : 1;
     const x = scaleUtc().domain([points[0]!.t, points.at(-1)!.t]).range([left, right]);
-    return { x, y, yTicks, digits: step < 1 ? 2 : 0 };
+    return { x, y, yTicks, digits: step < 0.1 ? 2 : step < 1 ? 1 : 0 };
   }, [points, height, left, right, top, bottom]);
 
   // a day still in progress is drawn as a dashed last stretch
@@ -44,7 +44,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
   const end = points[last]!;
   const endAbove = end.total >= 0; // which side of break-even the line ends on
   // "so far" when today is unfinished, if there is room; the dashed stretch says it too
-  const endText = `${money(end.total, 2, true)}${end.open && width >= 480 ? " so far" : ""}`;
+  const endText = `${percent(end.total, 2, true)}${end.open && width >= 480 ? " so far" : ""}`;
 
   // Labels go where the line leaves them clear: the final total above or below
   // its dot, and break-even at whichever end and side is free.
@@ -59,7 +59,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
     type Box = { x0: number; x1: number; y0: number; y1: number };
     const overlap = (p: Box, q: Box) => p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1;
     // the largest fall's two markers are obstacles too
-    const marks: Box[] = fall && fallUsd > 0
+    const marks: Box[] = fall && fallPct > 0
       ? [points[fall.from]!, points[fall.to]!].map((q) => ({ x0: x(q.t) - 6, x1: x(q.t) + 6, y0: y(q.total) - 6, y1: y(q.total) + 6 }))
       : [];
     const cost = (bx: Box, avoid?: Box) => {
@@ -85,7 +85,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
       endAt.box,
     );
     return { end: endAt.base, zero };
-  }, [points, x, y, end, endAbove, zeroY, left, right, endText, fall, fallUsd]);
+  }, [points, x, y, end, endAbove, zeroY, left, right, endText, fall, fallPct]);
 
   const onMove = (e: PointerEvent<SVGRectElement>) => {
     const box = e.currentTarget.ownerSVGElement!.getBoundingClientRect();
@@ -102,16 +102,16 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
 
   const p = hover === null ? null : points[hover]!;
   const tip: TipRow[] | null = p && [
-    { value: `${money(p.total, 2, true)} in total`, label: `after ${dateLong(p.t)}${p.open ? ", so far" : ""}` },
-    { value: `${money(p.netUsd, 2, true)} that day${p.open ? " so far" : ""}`, label: `${p.events} hourly ${p.events === 1 ? "event" : "events"}` },
+    { value: `${percent(p.total, 2, true)} in total`, label: `after ${dateLong(p.t)}${p.open ? ", so far" : ""}` },
+    { value: `${percent(p.netPct, 2, true)} that day${p.open ? " so far" : ""}`, label: `${p.events} hourly ${p.events === 1 ? "event" : "events"}` },
   ];
 
   // date ticks at least 52px apart
   const xTicks = x
     .ticks(Math.max(4, Math.min(8, Math.floor((right - left) / 96))))
     .reduce<Date[]>((kept, t) => (kept.length && x(t) - x(kept.at(-1)!) < 52 ? kept : [...kept, t]), []);
-  const fallBand = fall && fallUsd > 0 ? { x0: x(points[fall.from]!.t), x1: x(points[fall.to]!.t) } : null;
-  const fallText = `Largest fall from a peak: ${money(fallUsd)}`;
+  const fallBand = fall && fallPct > 0 ? { x0: x(points[fall.from]!.t), x1: x(points[fall.to]!.t) } : null;
+  const fallText = `Largest fall from a peak: ${percent(fallPct, 2)}`;
   const fallRight = fallBand && fallBand.x0 > (left + right) / 2;
 
   return (
@@ -131,7 +131,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
           <g key={v}>
             <line x1={left} x2={right} y1={y(v)} y2={y(v)} className={ui.grid} />
             <text x={left - 10} y={y(v)} textAnchor="end" dominantBaseline="middle" className={ui.tick}>
-              {money(v, digits)}
+              {percent(v, digits)}
             </text>
           </g>
         ))}
@@ -144,7 +144,7 @@ export function PnlChart({ width, height, points, fall, fallUsd, label }: Props)
         {/* break-even, a dashed reference line with its name */}
         <line x1={left} x2={right} y1={zeroY} y2={zeroY} className={ui.reference} />
         <text x={labels.zero.x} y={labels.zero.base} textAnchor={labels.zero.anchor} className={ui.halo}>
-          Break-even $0
+          Break-even 0%
         </text>
 
         <path d={wash} className={styles.wash} />

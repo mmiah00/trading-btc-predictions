@@ -25,7 +25,7 @@ export const Forecast = z
     settlesAt: time,
     modelVersion: z.string(),
     engineStatus: z.enum(["ok", "halted", "off", "settling"]),
-    spot: usd.nullable(), // the model's center (relayed settlement index)
+    spot: usd.nullable(), // the forecast's center: the middle of three exchanges' prices
     // Model-only (layer 1) quantiles, ascending; null when not publishable.
     quantiles: z.array(usd).length(QUANTILES).nullable(),
     // The fan from now to settlement: 5th, 25th, 75th and 95th percentiles.
@@ -76,21 +76,23 @@ export const Signals = z
     });
   });
 
+// Results are percentages of the bankroll each trade was sized for, never
+// dollars: the account's size is not published.
 const Day = z.strictObject({
   date: z.iso.date(), // New York day: the settlements from 12 AM through 11 PM ET
   events: z.number().int().nonnegative(),
-  netUsd: z.number(),
+  netPct: z.number(),
 });
 
 const Book = z
   .strictObject({
     days: z.array(Day),
     summary: z.strictObject({
-      netUsd: z.number(),
+      netPct: z.number(),
       events: z.number().int().nonnegative(),
-      meanPerEventUsd: z.number().nullable(),
-      ci95Usd: z.tuple([z.number(), z.number()]).nullable(),
-      maxDrawdownUsd: z.number().nonnegative(),
+      meanPerEventPct: z.number().nullable(),
+      ci95Pct: z.tuple([z.number(), z.number()]).nullable(),
+      maxDrawdownPct: z.number().nonnegative(),
     }),
   })
   .superRefine((b, ctx) => {
@@ -98,10 +100,10 @@ const Book = z
     if (!dates.every((d, i) => i === 0 || d > dates[i - 1]!))
       ctx.addIssue({ code: "custom", message: "days must be unique and in date order", path: ["days"] });
     const events = b.days.reduce((n, d) => n + d.events, 0);
-    const net = b.days.reduce((n, d) => n + d.netUsd, 0);
-    if (events !== b.summary.events || Math.abs(net - b.summary.netUsd) > 0.005)
+    const net = b.days.reduce((n, d) => n + d.netPct, 0);
+    if (events !== b.summary.events || Math.abs(net - b.summary.netPct) > 0.005)
       ctx.addIssue({ code: "custom", message: "summary must match the days", path: ["summary"] });
-    if ((b.summary.meanPerEventUsd === null) !== (events === 0))
+    if ((b.summary.meanPerEventPct === null) !== (events === 0))
       ctx.addIssue({ code: "custom", message: "mean per event is null exactly when there are no events", path: ["summary"] });
   });
 
@@ -163,7 +165,7 @@ export const Calibration = z
 
 export const Tick = z.strictObject({
   at: time,
-  price: usd, // the middle of three exchanges' prices, not the settlement index
+  price: usd, // the middle of three exchanges' prices (the settlement index is never sent)
   change24hPct: z.number().nullable(),
 });
 

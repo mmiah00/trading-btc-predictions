@@ -38,14 +38,14 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "netUsd": {
+              "netPct": {
                 "type": "number"
               }
             },
             "required": [
               "date",
               "events",
-              "netUsd"
+              "netPct"
             ],
             "additionalProperties": false
           }
@@ -53,7 +53,7 @@
         "summary": {
           "type": "object",
           "properties": {
-            "netUsd": {
+            "netPct": {
               "type": "number"
             },
             "events": {
@@ -61,13 +61,13 @@
               "minimum": 0,
               "maximum": 9007199254740991
             },
-            "meanPerEventUsd": {
+            "meanPerEventPct": {
               "type": [
                 "number",
                 "null"
               ]
             },
-            "ci95Usd": {
+            "ci95Pct": {
               "anyOf": [
                 {
                   "type": "array",
@@ -88,17 +88,17 @@
                 }
               ]
             },
-            "maxDrawdownUsd": {
+            "maxDrawdownPct": {
               "type": "number",
               "minimum": 0
             }
           },
           "required": [
-            "netUsd",
+            "netPct",
             "events",
-            "meanPerEventUsd",
-            "ci95Usd",
-            "maxDrawdownUsd"
+            "meanPerEventPct",
+            "ci95Pct",
+            "maxDrawdownPct"
           ],
           "additionalProperties": false
         }
@@ -127,14 +127,14 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "netUsd": {
+              "netPct": {
                 "type": "number"
               }
             },
             "required": [
               "date",
               "events",
-              "netUsd"
+              "netPct"
             ],
             "additionalProperties": false
           }
@@ -142,7 +142,7 @@
         "summary": {
           "type": "object",
           "properties": {
-            "netUsd": {
+            "netPct": {
               "type": "number"
             },
             "events": {
@@ -150,13 +150,13 @@
               "minimum": 0,
               "maximum": 9007199254740991
             },
-            "meanPerEventUsd": {
+            "meanPerEventPct": {
               "type": [
                 "number",
                 "null"
               ]
             },
-            "ci95Usd": {
+            "ci95Pct": {
               "anyOf": [
                 {
                   "type": "array",
@@ -177,17 +177,17 @@
                 }
               ]
             },
-            "maxDrawdownUsd": {
+            "maxDrawdownPct": {
               "type": "number",
               "minimum": 0
             }
           },
           "required": [
-            "netUsd",
+            "netPct",
             "events",
-            "meanPerEventUsd",
-            "ci95Usd",
-            "maxDrawdownUsd"
+            "meanPerEventPct",
+            "ci95Pct",
+            "maxDrawdownPct"
           ],
           "additionalProperties": false
         }

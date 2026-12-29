@@ -69,6 +69,26 @@ Every order passes the risk checks and is written to the journal before it is se
 
 `group-test` makes the event's order group (limit 1 contract), rests a 1¢ bid in it, triggers the group by hand (the bid is canceled and a new order is refused), resets it (orders are accepted again, but the account stays halted), trips it with two 1-contract takes, runs the kill switch with an order resting in a fresh group, and restarts, which deletes the old groups. On Dec 29 every step passed: a trigger canceled the group's order within about 100 ms, Kalshi let the second take fill and tripped the group a few milliseconds later, and the kill switch left nothing resting. The two-take step needs offers on the demo book and is skipped when they move away first, which is common.
 
+`demo-tests` runs the order tests that can run at any time:
+- a post-only order that would cross the offer;
+- an order that expires after 12 seconds;
+- an order whose reply is cut off after 30 ms;
+- the same client order ID sent twice;
+- a cancel made while the WebSocket is down;
+- cancels racing fills (1¢ bids on strikes far above the money, which demo bots sometimes sell into);
+- an order sent during a burst that uses up the rate limit;
+- a final check that the journal agrees with Kalshi.
+
+Orders that should rest are 1¢ NO bids on a far strike, which nobody fills. On Dec 29 every step passed except the cancel race:
+- Kalshi refused the crossing order, and its WebSocket said canceled about 6 ms before the refusal arrived. The order core now accepts that order of events.
+- The expiring order was removed within 0.2 s of its expiry second.
+- The cut-off order was looked up and found resting about 50 ms later, not resent.
+- The duplicate got HTTP 409.
+- The missed cancel was recorded by the check under a second after reconnecting.
+- The order sent during the burst got a 429 and was journaled as refused.
+
+The cancel race got no fills in 40 daytime tries; the bots only traded at night. `pause-test` checks cancel-on-pause at the demo's daily pause (07:45 to 08:00 New York time): start it within 3 hours before, and keep the computer awake.
+
 Kalshi charges a direct member's fee rounded up to $0.0001 on each fill (`money::taker_fee_e4`), not to the cent. The risk limits use the cent-rounded fee (`taker_fee_cents`), which is never smaller.
 
 ## Pricing and the model tape
@@ -110,4 +130,4 @@ It is not pass or fail. It tests the code, bounds the fill rate, and shows wheth
 
 ## Still to build
 
-The engine's own book feed on the same WebSocket (so quotes aren't 5 seconds late), cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, and the rest of the demo tests in `docs/TRADING-MECHANISM.md` Section 11.
+The engine's own book feed on the same WebSocket (so quotes aren't 5 seconds late), cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, a live crossing in the cancel race, and cancel-on-pause (`pause-test`).

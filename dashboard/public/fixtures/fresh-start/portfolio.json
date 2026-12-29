@@ -6,21 +6,21 @@
   "live": {
     "days": [],
     "summary": {
-      "netUsd": 0,
+      "netPct": 0,
       "events": 0,
-      "meanPerEventUsd": null,
-      "ci95Usd": null,
-      "maxDrawdownUsd": 0
+      "meanPerEventPct": null,
+      "ci95Pct": null,
+      "maxDrawdownPct": 0
     }
   },
   "paper": {
     "days": [],
     "summary": {
-      "netUsd": 0,
+      "netPct": 0,
       "events": 0,
-      "meanPerEventUsd": null,
-      "ci95Usd": null,
-      "maxDrawdownUsd": 0
+      "meanPerEventPct": null,
+      "ci95Pct": null,
+      "maxDrawdownPct": 0
     }
   }
 }

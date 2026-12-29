@@ -117,12 +117,17 @@ paper_trades <- function(log, from_version = publisher_settings$paper_from_versi
   d[d$version >= from_version & d$side %in% c("YES", "NO") & is.finite(d$contracts) & d$contracts > 0, ]
 }
 
-# Each trade's result once its event has settled: won, profit per contract after the fee (cost includes it), dollars.
+# Each trade's result once its event has settled: won, dollars after the fee (cost includes it), and pct, the dollars
+# as a percentage of the bankroll the trade was sized for (predict.R logs it; model_settings' if missing). Only pct
+# is published: the page never shows the account's size.
 score_trades <- function(d, values) {
   d$value <- values$value[match(d$event, values$event)]
   d <- d[is.finite(d$value), ]
   d$won <- (d$value > d$strike) == (d$side == "YES")
   d$dollars <- (as.numeric(d$won) - d$cost) * d$contracts
+  bankroll <- if (is.null(d$bankroll)) rep(model_settings$bankroll, nrow(d)) else d$bankroll
+  bankroll[!is.finite(bankroll) | bankroll <= 0] <- model_settings$bankroll
+  d$pct <- 100 * d$dollars / bankroll
   d
 }
 
@@ -134,19 +139,19 @@ settled_through <- function(trades, scored, now) {
   t
 }
 
-# One book (paper or live) for the page: results by New York day and a summary. An event's result is the sum of its
-# trades (two decisions an hour bet on the same settlement). The 95% range and the drawdown treat events as the unit,
-# since trades in one hour win or lose together.
+# One book (paper or live) for the page: results by New York day and a summary, as percentages of the bankroll (simple
+# sums, not compounded). An event's result is the sum of its trades (two decisions an hour bet on the same
+# settlement). The 95% range and the drawdown treat events as the unit, since trades in one hour win or lose together.
 book <- function(scored, through, min_events = 10) {
   d <- scored[scored$close <= through, ]
-  if (!NROW(d)) return(list(days = list(), summary = list(netUsd = 0, events = 0L, meanPerEventUsd = NULL, ci95Usd = NULL, maxDrawdownUsd = 0)))
-  e <- aggregate(dollars ~ event + close, d, sum); e <- e[order(e$close), ]; e$day <- ny_date(e$close)
-  days <- do.call(rbind, lapply(split(e, e$day), function(x) data.frame(date = x$day[1], events = nrow(x), netUsd = round(sum(x$dollars), 2))))
+  if (!NROW(d)) return(list(days = list(), summary = list(netPct = 0, events = 0L, meanPerEventPct = NULL, ci95Pct = NULL, maxDrawdownPct = 0)))
+  e <- aggregate(pct ~ event + close, d, sum); e <- e[order(e$close), ]; e$day <- ny_date(e$close)
+  days <- do.call(rbind, lapply(split(e, e$day), function(x) data.frame(date = x$day[1], events = nrow(x), netPct = round(sum(x$pct), 2))))
   days <- days[order(days$date), ]; rownames(days) <- NULL
-  n <- sum(days$events); net <- round(sum(days$netUsd), 2); cum <- c(0, cumsum(e$dollars))
-  ci <- if (n >= min_events) { m <- mean(e$dollars); h <- qt(0.975, n - 1) * sd(e$dollars) / sqrt(n); round(c(m - h, m + h), 4) } else NULL
-  list(days = days, summary = list(netUsd = net, events = n, meanPerEventUsd = round(net / n, 4), ci95Usd = ci,
-                                   maxDrawdownUsd = round(max(cummax(cum) - cum), 2)))
+  n <- sum(days$events); net <- round(sum(days$netPct), 2); cum <- c(0, cumsum(e$pct))
+  ci <- if (n >= min_events) { m <- mean(e$pct); h <- qt(0.975, n - 1) * sd(e$pct) / sqrt(n); round(c(m - h, m + h), 4) } else NULL
+  list(days = days, summary = list(netPct = net, events = n, meanPerEventPct = round(net / n, 4), ci95Pct = ci,
+                                   maxDrawdownPct = round(max(cummax(cum) - cum), 2)))
 }
 
 portfolio <- function(paper, through, generated, live = paper[0, ]) {
