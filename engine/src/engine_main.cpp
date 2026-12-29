@@ -103,9 +103,9 @@ public:
         std::ostringstream o;
         o << (s.event.empty() ? "no event" : s.event) << ": " << s.status;
         if (!s.why.empty()) o << " (" << s.why << ")";
-        int open = 0;
-        for (auto& v : s.strikes) open += worth_logging(v);
-        o << "; " << open << " of " << s.strikes.size() << " strikes open, " << s.books_trusted << " books trusted";
+        int taped = 0;
+        for (auto& v : s.strikes) taped += worth_logging(v);
+        o << "; " << taped << " of " << s.strikes.size() << " strikes on the tape, " << s.books_trusted << " books trusted";
         o << "; index " << (s.center_age_ms < 0 ? std::string("missing") : std::to_string(s.center_age_ms / 1000) + " s old");
         o << "; books " << (s.book_age_ms < 0 ? std::string("missing") : std::to_string(s.book_age_ms / 1000) + " s old");
         if (s.params) o << "; forecast v" << s.params->version << " made " << (s.at_ms - s.params->made_ms) / 1000 << " s ago";

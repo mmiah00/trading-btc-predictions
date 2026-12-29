@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Checks the recorder and reports to a dead man's switch (healthchecks.io). Runs every 2 minutes.
+# Checks the recorder (and the engine, if installed) and reports to a dead man's switch (healthchecks.io). Runs every 2 minutes.
 # A problem must appear in two checks in a row before it is reported. If this server dies, the
 # check-ins stop and the outside service raises the alert.
 set -uo pipefail
 RAW=${RAW_DIR:-$HOME/recorder/data/raw}
 STATE=${STATE_DIR:-$HOME/recorder/state}
 MIN_FREE_GB=${MIN_FREE_GB:-8}
+ENGINE_TAPE=${ENGINE_TAPE_DIR:-$HOME/engine/data/engine_tape}
 mkdir -p "$STATE"
 now=$(date +%s)
 problems=()
@@ -45,6 +46,16 @@ cryptocom_book 300
 bullish_bbo 300
 lmax_book 300
 LIST
+
+# The engine (engine/deploy), once it is installed: it writes a tape line every second.
+if systemctl is-enabled --quiet kalshi-engine 2>/dev/null; then
+  if ! systemctl is-active --quiet kalshi-engine; then problems+=("engine service is not running")
+  else
+    newest=$(find "$ENGINE_TAPE" -name '*.part' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
+    if [[ -z $newest ]]; then problems+=("engine: no tape being written")
+    elif (( now - ${newest%.*} > 120 )); then problems+=("engine: no tape for $(( (now - ${newest%.*}) / 60 )) min"); fi
+  fi
+fi
 
 free_gb=$(( $(df --output=avail -B1 "$RAW" | tail -1) / 1000000000 ))
 (( free_gb < MIN_FREE_GB )) && problems+=("only $free_gb GB of disk left")

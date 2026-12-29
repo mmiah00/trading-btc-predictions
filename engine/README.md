@@ -68,6 +68,8 @@ Options: `--data` (the recorder's files, default `~/recorder/data/raw`), `--para
 
 The tape is about 0.5 MB per hour compressed (about 5 MB as text), around 12 strikes a second.
 
+On the server it runs as `kalshi-engine.service`, installed or updated with `deploy/deploy.sh <ip>` (it builds without sanitizers in `build-deploy`, runs the tests, and checks that the recorder and the publisher kept running). The tape goes to `~/engine/data/engine_tape`; the recorder's archive job copies finished hours to Azure, and its health check alerts if the engine stops or its tape goes stale. To see it: `journalctl -u kalshi-engine -n 5 -o cat` (one summary a minute).
+
 Two things to know:
 
 - **Live inputs can be about 5 seconds late.** The recorder flushes its files every 5 seconds. The tape records each input's age. Live quoting will need the engine's own WebSocket connection, which comes with the private feeds.

@@ -1,5 +1,6 @@
 recorder/build/
 engine/build/
+engine/build-deploy/
 publisher/live/build/
 data/
 # ...but not the dashboard's code folder of that name

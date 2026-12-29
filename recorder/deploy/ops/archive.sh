@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Copies finished recorder files to Azure Blob Storage, then deletes local copies older than
 # KEEP_DAYS. A file is deleted only after Azure confirms a copy with the same size and MD5.
+# EXTRA_DIRS names other folders laid out the same way (the engine's tape), archived alongside:
+# each file keeps its path below its folder, so those paths must not clash with the recorder's.
 # Signs in as the server itself (managed identity), so no storage password is kept here.
 set -uo pipefail
 : "${STORAGE_ACCOUNT:?not set}" "${STORAGE_CONTAINER:?not set}"
 RAW=${RAW_DIR:-$HOME/recorder/data/raw}
+read -ra EXTRA <<<"${EXTRA_DIRS:-}"
 STATE=${STATE_DIR:-$HOME/recorder/state}
 KEEP_DAYS=${KEEP_DAYS:-7}
 ENDPOINT=${BLOB_ENDPOINT:-https://$STORAGE_ACCOUNT.blob.core.windows.net}
@@ -51,8 +54,10 @@ uploaded=0 deleted=0 failed=0 first_error=
 fail() { failed=$((failed + 1)); [[ -n $first_error ]] || first_error=$1; echo "ERROR $1"; }
 
 # Finished files only: files still being written end in .part.
+for root in "$RAW" "${EXTRA[@]}"; do
+[[ -d $root ]] || continue
 while IFS= read -r -d '' f; do
-  rel=${f#"$RAW"/}
+  rel=${f#"$root"/}
   size=$(stat -c %s "$f")
   [[ ${done_size[$rel]:-} == "$size" ]] && continue
   md5=$(md5_of "$f")
@@ -71,19 +76,24 @@ while IFS= read -r -d '' f; do
   else
     fail "$rel: the copy in Azure does not match"
   fi
-done < <(find "$RAW" -type f -name '*.jsonl.zst' -mmin +2 -print0 | sort -z)
+done < <(find "$root" -type f -name '*.jsonl.zst' -mmin +2 -print0 | sort -z)
+(( failed >= 5 )) && break
+done
 
 # Delete old local copies, checking the file and Azure's copy again first.
+for root in "$RAW" "${EXTRA[@]}"; do
+[[ -d $root ]] || continue
 while IFS= read -r -d '' f; do
-  rel=${f#"$RAW"/}
+  rel=${f#"$root"/}
   [[ -n ${done_md5[$rel]:-} ]] || continue
   if [[ $(md5_of "$f") == "${done_md5[$rel]}" ]] && confirmed "$rel" "$(stat -c %s "$f")" "${done_md5[$rel]}"; then
     rm -- "$f" && deleted=$((deleted + 1))
   else
     fail "$rel: kept, because Azure's copy could not be confirmed"
   fi
-done < <(find "$RAW" -type f -name '*.jsonl.zst' -mmin "+$(( KEEP_DAYS * 1440 ))" -print0)
-find "$RAW" -mindepth 2 -type d -empty -mtime +1 -delete 2>/dev/null
+done < <(find "$root" -type f -name '*.jsonl.zst' -mmin "+$(( KEEP_DAYS * 1440 ))" -print0)
+find "$root" -mindepth 2 -type d -empty -mtime +1 -delete 2>/dev/null
+done
 
 summary="archive: $uploaded uploaded, $deleted old local copies deleted, $failed failed"
 (( failed )) && finish "$summary. First error: $first_error" 1

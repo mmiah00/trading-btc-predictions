@@ -1,0 +1,29 @@
+[Unit]
+Description=Kalshi engine: prices every strike each second and writes the model tape (holds no key, sends no orders)
+After=network-online.target kalshi-recorder.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=azureuser
+ExecStart=/home/azureuser/engine/kalshi_engine --data /home/azureuser/recorder/data/raw --params /home/azureuser/paper/data/publisher/forecast.json --tape /home/azureuser/engine/data
+Restart=always
+RestartSec=10
+# On a stop it finishes the hour's tape file, which takes about a second.
+TimeoutStopSec=30
+# The recorder comes first: lower priority, capped memory, and stopped before it if memory runs out.
+# A recorded hour peaks at about 50 MB.
+Nice=10
+MemoryMax=150M
+MemorySwapMax=150M
+OOMScoreAdjust=800
+# It writes only the tape. Its folder sits outside the recorder's, because the recorder marks every unfinished
+# file under its own folder as crashed when it starts.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/azureuser/engine/data
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

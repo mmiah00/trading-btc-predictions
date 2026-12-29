@@ -19,8 +19,8 @@ cmake -S . -B build -G Ninja && cmake --build build
 
 Two scheduled jobs run beside the recorder on the server:
 
-- **Health check**, every 2 minutes: recorder running, every feed fresh, clock synced, disk space left. It checks in with healthchecks.io, which messages you if a check fails twice in a row or the check-ins stop.
-- **Archive**, hourly: copies finished files to Azure Blob Storage, then deletes local copies older than 7 days, but only after confirming that Azure's copy has the same size and checksum.
+- **Health check**, every 2 minutes: recorder running, every feed fresh, clock synced, disk space left, and, once it is installed, the engine running and writing its tape. It checks in with healthchecks.io, which messages you if a check fails twice in a row or the check-ins stop.
+- **Archive**, hourly: copies finished files to Azure Blob Storage, then deletes local copies older than 7 days, but only after confirming that Azure's copy has the same size and checksum. The engine's model tape (`~/engine/data/engine_tape`) goes the same way, to `engine_tape/` in the same container. It is kept outside the recorder's folder because the recorder marks every unfinished file in its folder as crashed when it starts.
 
 Copy `deploy/ops/ops.env.example` to `deploy/ops.env`, fill it in, then run `deploy/deploy_ops.sh <ip>`. To look at recent results on the server: `journalctl -u kalshi-health -u kalshi-archive -n 20 -o cat`.
 

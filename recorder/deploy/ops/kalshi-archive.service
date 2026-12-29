@@ -7,6 +7,8 @@ Wants=network-online.target
 Type=oneshot
 User=azureuser
 EnvironmentFile=/home/azureuser/recorder/ops.env
+# The engine's model tape too (engine/deploy); it lives outside the recorder's folder.
+Environment=EXTRA_DIRS=/home/azureuser/engine/data
 ExecStart=/home/azureuser/recorder/ops/archive.sh
 Nice=10
 IOSchedulingClass=idle
