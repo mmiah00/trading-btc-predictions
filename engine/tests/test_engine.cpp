@@ -154,6 +154,11 @@ int main(int argc, char** argv) {
         CHECK(o.add(no_order("d", "E4"), 1)); CHECK(o.sent("d", 2)); CHECK(o.unknown("d", 3));
         CHECK(o.status("od", "d", "executed", 100, 0, 10, 4)); EQ(o.find("d")->state, State::Filled);
         EQ(o.by_order_id("od")->intent.client_id, std::string("d"));
+        // Kalshi's WebSocket says canceled just before the reply refusing the order (a post-only order that crossed).
+        CHECK(o.add(no_order("e", "E5"), 1)); CHECK(o.sent("e", 2)); CHECK(o.status("oe", "e", "canceled", 0, 0, 10, 3));
+        CHECK(o.rejected("e", "invalid_order: post only cross", 4));
+        EQ(o.find("e")->state, State::Canceled); EQ(o.find("e")->note, std::string("invalid_order: post only cross"));
+        EQ(o.event_risk_cents("E5"), int64_t(0));
         EQ(o.total_risk_cents(), int64_t(168));
     });
 

@@ -103,7 +103,15 @@ bool Orders::created(const std::string& cid, const std::string& order_id, int64_
 
 bool Orders::rejected(const std::string& cid, const std::string& code, int64_t ns) {
     Order* o = get(cid);
-    if (!o || (o->state != State::Sent && o->state != State::Unknown) || o->filled_e2 > 0) return false;
+    if (!o || o->filled_e2 > 0) return false;
+    // Kalshi's WebSocket can report a refused order canceled a few milliseconds before the refusal arrives (seen on
+    // demo with a post-only order that would cross): the same outcome, as nothing rested or filled.
+    if (o->state == State::Canceled) {
+        o->note = code;
+        o->updated_ns = ns;
+        return true;
+    }
+    if (o->state != State::Sent && o->state != State::Unknown) return false;
     o->state = State::Rejected;
     o->remaining_e2 = 0;
     o->note = code;

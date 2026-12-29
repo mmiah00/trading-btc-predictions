@@ -457,6 +457,21 @@ asio::awaitable<std::optional<Picks>> pick(App& a, bool quiet = false) {
     co_return p;
 }
 
+// Where a 1c bid can rest without filling: a NO bid at 1c (a 99c YES offer) on the highest empty strike far above the
+// money, which nobody buys (the demo bots there sell YES at 1c late in an event, and don't buy at 99c); failing that,
+// a YES bid at 1c behind a better one, which a bot selling at 1c could still fill.
+struct Spot {
+    Quote q;
+    Buy side = Buy::No;
+    const char* side_name() const { return side == Buy::Yes ? "YES" : "NO"; }
+};
+
+std::optional<Spot> safe_spot(const Picks& p) {
+    if (!p.far.empty()) return Spot{p.far.back(), Buy::No};
+    if (p.behind) return Spot{*p.behind, Buy::Yes};
+    return std::nullopt;
+}
+
 // One contract through the risk gate and the journal, in `group` if given. Returns the client ID ("" if the risk
 // gate refused it) and Kalshi's reply. The cash on the shard is read first unless given.
 asio::awaitable<std::pair<std::string, HttpReply>> submit(App& a, const Quote& q, Buy side, int64_t cents, bool rest, const char* why,
@@ -800,9 +815,11 @@ static asio::awaitable<int> group_test(App& a) {
     co_return run.report();
 }
 
-// How many orders Kalshi lists on `ticker` with this client ID, any status; -1 if unreadable. Kalshi's reads can lag a
-// moment behind, so with `at_least` it asks again (up to 5 times) until it sees that many.
-static asio::awaitable<int> count_by_client_id(Rest& rest, const std::string& ticker, const std::string& cid, int at_least = 0) {
+// How many orders Kalshi lists on `ticker` with this client ID, any status (with `live_only`, only those that rested or
+// filled: not canceled with nothing filled); -1 if unreadable. Kalshi's reads can lag a moment behind, so with
+// `at_least` it asks again (up to 5 times) until it sees that many.
+static asio::awaitable<int> count_by_client_id(Rest& rest, const std::string& ticker, const std::string& cid, int at_least = 0,
+                                               bool live_only = false) {
     int n = 0;
     for (int k = 0; k < 5; ++k) {
         n = 0;
@@ -810,7 +827,7 @@ static asio::awaitable<int> count_by_client_id(Rest& rest, const std::string& ti
         do {
             auto r = co_await rest.call(http::verb::get, "/portfolio/orders?limit=200&ticker=" + ticker + (cursor.empty() ? "" : "&cursor=" + cursor));
             if (!http_ok(r)) co_return -1;
-            for (auto& u : parse_orders_list(r.body, &cursor)) n += u.client_order_id == cid;
+            for (auto& u : parse_orders_list(r.body, &cursor)) n += u.client_order_id == cid && (!live_only || u.status != "canceled" || u.fill_e2 > 0);
         } while (!cursor.empty());
         if (n >= at_least) break;
         co_await sleep_for(300ms);
@@ -841,16 +858,18 @@ static asio::awaitable<int> demo_tests(App& a) {
     Run run;
     auto picks = co_await pick(a);
     if (!picks) co_return 1;
-    if (!picks->behind) {
+    const auto spot = safe_spot(*picks);
+    if (!spot) {
         std::printf("The demo book is too thin right now (no strike with a YES bid of 2c or more); try again in a few minutes.\n");
         co_return 1;
     }
-    const Quote q = *picks->behind;
+    const Quote q = spot->q;
+    std::printf("  Orders that should rest: 1c %s bids on %s.\n", spot->side_name(), q.ticker.c_str());
     const std::string bogus = "00000000-0000-4000-8000-000000000000";   // an order ID that doesn't exist
     auto now_s = [] { return wall_ns() / 1'000'000'000; };
-    auto rest_one = [&](const Quote& m, int64_t expire_s, const char* why) -> asio::awaitable<std::pair<std::string, HttpReply>> {
+    auto rest_one = [&](const Quote& m, Buy side, int64_t expire_s, const char* why) -> asio::awaitable<std::pair<std::string, HttpReply>> {
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
-        Intent i = intent_for(m, Buy::Yes, 1, true, 5, why);
+        Intent i = intent_for(m, side, 1, true, 5, why);
         if (expire_s) i.expire_s = expire_s;
         Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) {
@@ -874,21 +893,31 @@ static asio::awaitable<int> demo_tests(App& a) {
         co_return run.report();
     }
 
-    // 2. A post-only order that would cross the offer is refused, and nothing rests.
+    // 2. A post-only order that would cross the offer is refused, and nothing rests. Kalshi's WebSocket may report it
+    // canceled a few milliseconds before the refusal arrives; that is the same outcome.
     const char* s2 = "2. post-only order crossing is refused";
-    if (!picks->cheapest_ask) run.skip(s2, "no YES offer on the book");
+    // The book is read again just before, and the bid is 5c over the offer, since demo offers move within seconds.
+    auto fresh2 = picks->cheapest_ask ? co_await market(a.rest, picks->cheapest_ask->ticker) : std::nullopt;
+    if (!fresh2 || !fresh2->ask_e2) run.skip(s2, "no YES offer on the book");
     else {
-        const Quote& c = *picks->cheapest_ask;
-        std::printf("\n2. Post-only YES bid at the best offer, %lldc on %s\n", (long long)(c.yes_ask_e4 / 100), c.ticker.c_str());
-        auto [cid, r] = co_await submit(a, c, Buy::Yes, c.yes_ask_e4 / 100, true, "demo-tests: crosses the offer");
+        const Quote& c = *fresh2;
+        const int64_t bid = std::min<int64_t>(99, c.yes_ask_e4 / 100 + 5);
+        std::printf("\n2. Post-only YES bid at %lldc, over the best offer of %lldc on %s\n", (long long)bid, (long long)(c.yes_ask_e4 / 100),
+                    c.ticker.c_str());
+        const size_t from = run.seen.size();
+        auto [cid, r] = co_await submit(a, c, Buy::Yes, bid, true, "demo-tests: crosses the offer");
         const Order* o = cid.empty() ? nullptr : a.ledger.orders().find(cid);
+        const bool canceled_first =
+            o && o->state == State::Canceled && o->filled_e2 == 0 && r.status == 400 && !run.saw(from, "order " + cid + " resting");
         if (!o) run.skip(s2, "the risk check refused it");
-        else if (o->state == State::Rejected) {
-            const int n = co_await count_by_client_id(a.rest, c.ticker, cid);
-            run.step(s2, n == 0, "HTTP " + std::to_string(r.status) + ": " + o->note + (n == 0 ? ", nothing at Kalshi" : ", but Kalshi lists it"));
+        else if (o->state == State::Rejected || canceled_first) {
+            const int n = co_await count_by_client_id(a.rest, c.ticker, cid, 0, true);
+            run.step(s2, n == 0,
+                     "HTTP " + std::to_string(r.status) + ": " + o->note + (canceled_first ? " (the WebSocket said canceled first)" : "") +
+                         (n == 0 ? "; it never rested or filled" : "; but Kalshi has it resting or filled"));
         } else {
             auto now = co_await market(a.rest, c.ticker);
-            const bool still_crossing = now && now->ask_e2 && now->yes_ask_e4 <= c.yes_ask_e4;
+            const bool still_crossing = now && now->ask_e2 && now->yes_ask_e4 <= bid * 100;
             co_await cancel_ours(a, run, cid);
             if (still_crossing) run.step(s2, false, std::string("accepted (") + state_name(o->state) + ") although it crossed the offer");
             else run.skip(s2, "the offer moved away before the order arrived");
@@ -896,11 +925,11 @@ static asio::awaitable<int> demo_tests(App& a) {
     }
 
     // 3. Expiry: Kalshi removes a resting order at its expiration time.
-    std::printf("\n3. A 1c bid on %s that expires in 12 seconds\n", q.ticker.c_str());
+    std::printf("\n3. A 1c %s bid on %s that expires in 12 seconds\n", spot->side_name(), q.ticker.c_str());
     {
         size_t from = run.seen.size();
         const int64_t expiry = now_s() + 12;
-        auto [cid, r] = co_await rest_one(q, expiry, "demo-tests: expires");
+        auto [cid, r] = co_await rest_one(q, spot->side, expiry, "demo-tests: expires");
         auto resting = cid.empty() ? std::nullopt : co_await run.wait_for(from, "order " + cid + " resting");
         auto end = resting ? co_await run.wait_end(from, cid, 40s) : std::nullopt;
         if (!resting) run.skip("3. order expires on time", cid.empty() ? "not placed" : "not seen resting");
@@ -908,8 +937,11 @@ static asio::awaitable<int> demo_tests(App& a) {
             const double late = end ? (end->ns - expiry * 1'000'000'000) / 1e9 : 0;
             const std::string what = end ? end->line.substr(("order " + cid + " ").size(), end->line.find(',') - ("order " + cid + " ").size()) : "";
             const Order* o = a.ledger.orders().find(cid);
-            run.step("3. order expires on time", end && o->state == State::Canceled && late > -1.0 && late < 5.0,
-                     end ? "Kalshi reported it " + what + " " + seconds(late) + " after its expiry time" : "still resting 40 s later");
+            const std::string part = o->filled_e2 > 0 ? " (after a partial fill of " + money::count_str(o->filled_e2) + ")" : "";
+            if (end && o->state == State::Filled) run.skip("3. order expires on time", "filled before its expiry time");
+            else
+                run.step("3. order expires on time", end && o->state == State::Canceled && late > -1.0 && late < 5.0,
+                         end ? "Kalshi reported it " + what + " " + seconds(late) + " after its expiry time" + part : "still resting 40 s later");
             if (!end) co_await cancel_ours(a, run, cid);
         }
     }
@@ -921,7 +953,7 @@ static asio::awaitable<int> demo_tests(App& a) {
         const char* s4 = "4. unanswered order looked up, not resent";
         co_await cancel_order(a.rest, bogus, q.ticker);   // opens a connection to the write host (404; costs 2 write tokens)
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
-        Intent i = intent_for(q, Buy::Yes, 1, true, 5, "demo-tests: reply cut off");
+        Intent i = intent_for(q, spot->side, 1, true, 5, "demo-tests: reply cut off");
         Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) run.skip(s4, "risk check refused: " + v.why);
         else {
@@ -949,11 +981,11 @@ static asio::awaitable<int> demo_tests(App& a) {
                         co_await refresh(a.rest, a.ledger, cid);
                 }
                 const Order* o = a.ledger.orders().find(cid);
-                const bool placed = o->state == State::Resting;
+                const bool placed = o->state == State::Resting || o->state == State::Filled || o->filled_e2 > 0;
                 const int n = co_await count_by_client_id(a.rest, q.ticker, cid, placed ? 1 : 0);
                 run.step(s4, (placed && n == 1) || (o->state == State::Rejected && n == 0),
-                         "no reply (" + (r.error.empty() ? std::string("cut off") : r.error) + "); " +
-                             (placed ? "found resting " + ms(o->updated_ns - t0) + " later"
+                         "no reply (" + (r.error.empty() ? std::string("cut off") : r.error.substr(0, r.error.find(" ["))) + "); " +
+                             (placed ? std::string("found ") + state_name(o->state) + " " + ms(o->updated_ns - t0) + " later"
                                      : o->state == State::Rejected ? "Kalshi never had it" : std::string("left ") + state_name(o->state)) +
                              "; " + std::to_string(n) + " order(s) at Kalshi with its client ID");
                 co_await cancel_ours(a, run, cid);
@@ -966,7 +998,7 @@ static asio::awaitable<int> demo_tests(App& a) {
     {
         size_t from = run.seen.size();
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
-        Intent i = intent_for(q, Buy::Yes, 1, true, 5, "demo-tests: sent twice");
+        Intent i = intent_for(q, spot->side, 1, true, 5, "demo-tests: sent twice");
         Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) run.skip("5. duplicate client ID refused", "risk check refused: " + v.why);
         else {
@@ -991,7 +1023,7 @@ static asio::awaitable<int> demo_tests(App& a) {
     {
         const char* s6 = "6. update missed while disconnected is found";
         size_t from = run.seen.size();
-        auto [cid, r] = co_await rest_one(q, 0, "demo-tests: canceled while disconnected");
+        auto [cid, r] = co_await rest_one(q, spot->side, 0, "demo-tests: canceled while disconnected");
         auto resting = cid.empty() ? std::nullopt : co_await run.wait_for(from, "order " + cid + " resting");
         if (!resting) run.skip(s6, "not resting");
         else {
@@ -1004,43 +1036,48 @@ static asio::awaitable<int> demo_tests(App& a) {
             auto checked = back ? co_await run.wait_for(from, "check:", 15s, back->ns) : std::nullopt;
             const bool missed = !run.saw(from, "order " + cid + " canceled");
             const Order* o = a.ledger.orders().find(cid);
-            if (!missed) run.skip(s6, "the cancel's update came on the new connection, so nothing was missed");
+            if (o->filled_e2 > 0) run.skip(s6, std::string("a fill came first (") + state_name(o->state) + ")");
+            else if (!missed) run.skip(s6, "the cancel's update came on the new connection, so nothing was missed");
             else
                 run.step(s6, down && http_ok(c) && back && checked && o->state == State::Canceled && acc.ready(),
                          std::string(back ? "back " + ms(back->ns - down->ns) + " after dropping" : "not back") + "; the update never came; " +
                              (checked ? "the check after reconnecting recorded it " + std::string(state_name(o->state)) : "no check after reconnecting") +
                              (acc.ready() ? "; ready" : "; not ready"));
-            if (o->state != State::Canceled) co_await cancel_ours(a, run, cid);
+            if (!terminal(o->state)) co_await cancel_ours(a, run, cid);
         }
     }
 
-    // 7. A cancel racing a fill: 1c bids on empty strikes far above the money, which demo bots sell into within
-    // seconds, canceled after a delay that moves toward the bots' timing (later when the cancel wins, earlier when
-    // the fill does) until a cancel and a fill cross. Every outcome must leave the journal agreeing with Kalshi.
+    // 7. A cancel racing a fill: 1c YES bids on empty strikes far above the money, which demo bots sell into late in
+    // an event's life (from about 20 minutes before the close; their fills come 0.3 to 1.3 s after the order), each
+    // canceled after a delay spread over 0.25 to 1.5 s, until a cancel and a fill cross: the fill lands after the
+    // cancel was sent, or before its update reached us. Every outcome must leave the journal agreeing with Kalshi.
     std::printf("\n7. Cancels racing fills\n");
     {
         const char* s7 = "7. cancel racing a fill";
         if (picks->far.empty()) run.skip(s7, "no empty strikes far above the money");
         else {
-            int64_t delay = 2200, step_ms = 600;
-            int canceled = 0, filled_first = 0, crossed = 0, tries = 0;
+            int canceled = 0, filled_first = 0, partial = 0, crossed = 0, tries = 0;
             std::vector<std::string> wrong;
             std::string cross;
-            while (tries < 12 && !crossed) {
+            while (tries < 40 && !crossed) {
+                const int64_t delay = 250 + (int64_t(tries) * 370) % 1250;
                 ++tries;
                 const Quote& f = picks->far[(tries - 1) % picks->far.size()];
                 size_t from = run.seen.size();
-                auto [cid, r] = co_await rest_one(f, 0, "demo-tests: cancel race");
+                auto [cid, r] = co_await rest_one(f, Buy::Yes, 0, "demo-tests: cancel race");
                 if (cid.empty()) break;
                 const int64_t wait_ms = std::max<int64_t>(0, delay - (wall_ns() - r.sent_ns) / 1'000'000);
                 auto early = co_await run.wait_for(from, "order " + cid + " executed", std::chrono::milliseconds(wait_ms));
                 std::string outcome;
                 if (early) {
                     ++filled_first;
-                    outcome = "filled before the cancel";
-                    delay = std::max<int64_t>(200, delay - step_ms);
+                    outcome = "filled " + ms(early->ns - r.sent_ns) + " after sending, before the cancel";
                 } else {
                     const Order* o = a.ledger.orders().find(cid);
+                    if (o->order_id.empty() || terminal(o->state)) {
+                        wrong.push_back(cid + " " + state_name(o->state) + " before its cancel");
+                        break;
+                    }
                     const std::string oid = o->order_id;
                     a.ledger.cancel_sent(cid, wall_ns());
                     const int64_t sent = wall_ns();
@@ -1050,29 +1087,44 @@ static asio::awaitable<int> demo_tests(App& a) {
                     o = a.ledger.orders().find(cid);
                     if (o->state == State::Filled) {
                         ++crossed;
-                        outcome = "CROSSED: canceled while being filled";
-                        cross = "cancel answered HTTP " + std::to_string(c.status) + ", fill reported " +
+                        outcome = "CROSSED: filled although the cancel was on its way";
+                        cross = "cancel answered HTTP " + std::to_string(c.status) + ", the fill reported " +
                                 (end ? ms(end->ns - sent) + " after the cancel was sent" : std::string("only by the lookup"));
+                    } else if (o->state == State::Canceled && o->filled_e2 > 0) {
+                        ++partial;
+                        outcome = "partly filled (" + money::count_str(o->filled_e2) + "), the rest canceled";
                     } else if (o->state == State::Canceled) {
                         ++canceled;
                         outcome = "canceled";
-                        delay = std::min<int64_t>(8000, delay + step_ms);
                     } else wrong.push_back(cid + " left " + state_name(o->state));
                 }
-                step_ms = std::max<int64_t>(100, step_ms * 7 / 10);
-                // Kalshi's record of the order and its fills must match the journal.
-                const Order* o = a.ledger.orders().find(cid);
-                if (o->state == State::Filled && o->fill_sum_e2 < o->filled_e2 && !co_await run.wait_for(from, "fill " + cid, 3s))
-                    co_await sync_fills(a.rest, a.ledger);
-                auto k = co_await a.rest.call(http::verb::get, "/portfolio/orders/" + o->order_id);
-                auto ko = http_ok(k) ? parse_order(k.body) : std::nullopt;
-                const bool agrees = ko && ((ko->status == "executed") == (o->state == State::Filled)) && o->fill_sum_e2 == o->filled_e2;
-                if (!agrees) wrong.push_back(cid + ": Kalshi says " + (ko ? ko->status : "nothing") + ", the journal " + state_name(o->state));
-                std::printf("   try %d on %s, cancel due after %lld ms: %s\n", tries, f.ticker.c_str(), (long long)wait_ms,
+                // Kalshi's record of the order and its fills must match the journal. Its reads lag a moment behind
+                // the WebSocket (an order just filled can still read as resting), so it asks again before deciding.
+                std::string disagree;
+                for (int k = 0; k < 5; ++k) {
+                    if (k) co_await sleep_for(300ms);
+                    const Order* o = a.ledger.orders().find(cid);
+                    if (o->filled_e2 > 0 && o->fill_sum_e2 < o->filled_e2 && !co_await run.wait_for(from, "fill " + cid, 1s))
+                        co_await sync_fills(a.rest, a.ledger);
+                    auto k2 = co_await a.rest.call(http::verb::get, "/portfolio/orders/" + o->order_id);
+                    auto ko = http_ok(k2) ? parse_order(k2.body) : std::nullopt;
+                    const char* expect = o->state == State::Filled ? "executed" : o->state == State::Canceled ? "canceled" : "?";
+                    disagree.clear();
+                    if (!ko) disagree = cid + ": Kalshi's record could not be read";
+                    else if (ko->status != expect || ko->fill_e2 != o->filled_e2)
+                        disagree = cid + ": Kalshi says " + ko->status + " with " + money::count_str(ko->fill_e2) + " filled, the journal " +
+                                   state_name(o->state) + " with " + money::count_str(o->filled_e2);
+                    else if (o->fill_sum_e2 != o->filled_e2)
+                        disagree = cid + ": the fills add up to " + money::count_str(o->fill_sum_e2) + " of " + money::count_str(o->filled_e2);
+                    if (disagree.empty()) break;
+                }
+                if (!disagree.empty()) wrong.push_back(disagree);
+                std::printf("   try %d on %s, cancel due after %lld ms: %s\n", tries, f.ticker.c_str(), (long long)delay,
                             outcome.empty() ? "?" : outcome.c_str());
             }
             const std::string counts = std::to_string(tries) + " tries: " + std::to_string(canceled) + " canceled, " + std::to_string(filled_first) +
-                                       " filled before the cancel, " + std::to_string(crossed) + " crossed";
+                                       " filled before the cancel, " + std::to_string(partial) + " partly filled, " + std::to_string(crossed) +
+                                       " crossed";
             if (!wrong.empty()) run.step(s7, false, counts + "; " + wrong[0]);
             else if (!crossed) run.skip(s7, "no crossing caught in " + counts + " (all agreed with Kalshi)");
             else run.step(s7, true, counts + "; " + cross + "; the journal shows it filled, as Kalshi does");
@@ -1081,28 +1133,41 @@ static asio::awaitable<int> demo_tests(App& a) {
 
     // 8. The rate limit: a burst of cancels for an order that doesn't exist (2 write tokens each, from a budget of
     // 100 a second) uses up the write budget; an order sent during it is refused for rate (HTTP 429), recorded as
-    // refused rather than unknown, and not resent.
+    // refused rather than unknown, and not resent. 20 connections are opened first, then each sends cancels back to
+    // back (about 12 a second each), so the burst runs at several times the budget.
     std::printf("\n8. A burst of cancels to use up the write budget, with an order sent during it\n");
     {
         const char* s8 = "8. order refused for rate is recorded";
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
-        const int burst = 120;
-        int done = 0, refused = 0;
+        const int workers = 20, each = 10, burst = workers * each;
+        int done = 0, refused = 0, warm = 0;
         std::string code429;
-        for (int k = 0; k < burst; ++k)
+        // Open the write connections with one cancel each, all at once, then wait a second for the budget to refill.
+        for (int k = 0; k < workers; ++k)
+            asio::co_spawn(
+                a.io, [&]() -> asio::awaitable<void> {
+                    co_await cancel_order(a.rest, bogus, q.ticker);
+                    ++warm;
+                },
+                asio::detached);
+        while (warm < workers) co_await sleep_for(20ms);
+        co_await sleep_for(1s);
+        for (int k = 0; k < workers; ++k)
             asio::co_spawn(
                 a.io,
                 [&]() -> asio::awaitable<void> {
-                    auto r = co_await cancel_order(a.rest, bogus, q.ticker);
-                    if (r.status == 429) {
-                        ++refused;
-                        code429 = classify(r.status, r.body).kind == Reply::RateLimited ? "RateLimited" : "not RateLimited";
+                    for (int j = 0; j < each; ++j) {
+                        auto r = co_await cancel_order(a.rest, bogus, q.ticker);
+                        if (r.status == 429) {
+                            ++refused;
+                            code429 = classify(r.status, r.body).kind == Reply::RateLimited ? "RateLimited" : "not RateLimited";
+                        }
+                        ++done;
                     }
-                    ++done;
                 },
                 asio::detached);
         for (int k = 0; k < 250 && !refused && done < burst; ++k) co_await sleep_for(20ms);
-        auto [cid, r] = co_await submit(a, q, Buy::Yes, 1, true, "demo-tests: sent during the rate limit", "", cash);
+        auto [cid, r] = co_await submit(a, q, spot->side, 1, true, "demo-tests: sent during the rate limit", "", cash);
         while (done < burst) co_await sleep_for(20ms);
         const Order* o = cid.empty() ? nullptr : a.ledger.orders().find(cid);
         if (!refused) run.skip(s8, "none of " + std::to_string(burst) + " cancels was refused: the burst was too slow");
@@ -1118,6 +1183,24 @@ static asio::awaitable<int> demo_tests(App& a) {
                      std::to_string(refused) + " of " + std::to_string(burst) + " cancels refused for rate; the order: HTTP 429, journaled as " +
                          state_name(o->state) + " (" + o->note + "), " + std::to_string(n) + " at Kalshi");
         }
+    }
+
+    // 9. After all that, the journal still agrees with Kalshi (orders, fills, positions, cash and groups) and the
+    // account is ready to trade. A difference must show twice in a row, since a fill can reach one before the other.
+    std::printf("\n9. Final check\n");
+    {
+        bool same = false;
+        for (int k = 0; k < 3 && !(same && acc.ready()); ++k) {
+            if (k) co_await sleep_for(2s);
+            const int before = acc.checks();
+            same = co_await acc.check() && acc.checks() > before;
+        }
+        auto left = co_await resting_at_kalshi(a.rest);
+        std::string why;
+        for (auto& p : acc.problems()) why += (why.empty() ? "" : "; ") + p;
+        run.step("9. journal agrees with Kalshi at the end", same && acc.ready() && left.empty(),
+                 std::string(same ? "the check found no differences" : "the check found differences") + (acc.ready() ? "; ready" : "; not ready") +
+                     "; " + std::to_string(left.size()) + " order(s) resting at Kalshi" + (why.empty() ? "" : "; " + why));
     }
 
     std::printf("\nNot in this run: restart with open orders (feed-test step 6), cancel-on-pause (pause-test, at the demo's\n"
@@ -1170,11 +1253,12 @@ static asio::awaitable<int> pause_test(App& a) {
         co_return 1;
     }
     auto picks = co_await pick(a);
-    if (!picks || !picks->behind) {
-        std::printf("No strike with a YES bid of 2c or more to rest behind; try again tomorrow.\n");
+    const auto spot = picks ? safe_spot(*picks) : std::nullopt;
+    if (!spot) {
+        std::printf("No strike with a YES bid of 2c or more to place a 1c bid by; try again tomorrow.\n");
         co_return 1;
     }
-    const Quote q = *picks->behind;
+    const Quote q = spot->q;
 
     std::printf("\n1. Start\n");
     Account acc(a.io, a.tls, a.rest, a.signer, a.ledger, kxbtcd_shard);
@@ -1188,9 +1272,9 @@ static asio::awaitable<int> pause_test(App& a) {
     }
 
     // 2 and 3. A 1c bid resting into the pause: Kalshi should cancel it as the pause begins.
-    std::printf("\n2. Rest a 1c bid on %s into the pause\n", q.ticker.c_str());
+    std::printf("\n2. Rest a 1c %s bid on %s into the pause\n", spot->side_name(), q.ticker.c_str());
     size_t from = run.seen.size();
-    auto [cid, r] = co_await submit(a, q, Buy::Yes, 1, true, "pause-test: resting into the pause");
+    auto [cid, r] = co_await submit(a, q, spot->side, 1, true, "pause-test: resting into the pause");
     auto resting = cid.empty() ? std::nullopt : co_await run.wait_for(from, "order " + cid + " resting");
     run.step("2. order resting before the pause", resting.has_value(), resting ? "resting " + seconds(start - now_s()) + " before the pause" : "not resting");
     if (resting) {
@@ -1210,7 +1294,7 @@ static asio::awaitable<int> pause_test(App& a) {
     std::printf("\n4. Try a 1c bid during the pause\n");
     auto st = co_await a.rest.call(http::verb::get, "/exchange/status");
     const bool paused_status = http_ok(st) && st.body.find("\"trading_active\":false") != std::string::npos;
-    auto [cid2, r2] = co_await submit(a, q, Buy::Yes, 1, true, "pause-test: during the pause");
+    auto [cid2, r2] = co_await submit(a, q, spot->side, 1, true, "pause-test: during the pause");
     Reply rep = classify(r2.status, r2.body);
     const Order* o2 = cid2.empty() ? nullptr : a.ledger.orders().find(cid2);
     if (!o2) run.skip("4. orders refused during the pause", "not sent (risk check)");
@@ -1230,12 +1314,12 @@ static asio::awaitable<int> pause_test(App& a) {
     auto st2 = co_await a.rest.call(http::verb::get, "/exchange/status");
     const bool active = http_ok(st2) && st2.body.find("\"trading_active\":true") != std::string::npos;
     auto after = co_await pick(a, true);
-    std::optional<Quote> m = after && after->behind ? after->behind : after ? after->cheapest_ask : std::nullopt;
-    if (m && !after->behind && m->yes_ask_e4 < 300) m.reset();   // a 1c bid must not cross
+    std::optional<Spot> m = after ? safe_spot(*after) : std::nullopt;
+    if (!m && after && after->cheapest_ask && after->cheapest_ask->yes_ask_e4 >= 300) m = Spot{*after->cheapest_ask, Buy::Yes};   // must not cross
     if (!m) run.skip("5. trading resumes after the pause", "nowhere to rest a 1c bid yet");
     else {
         from = run.seen.size();
-        auto [cid3, r3] = co_await submit(a, *m, Buy::Yes, 1, true, "pause-test: after the pause");
+        auto [cid3, r3] = co_await submit(a, m->q, m->side, 1, true, "pause-test: after the pause");
         auto rest3 = cid3.empty() ? std::nullopt : co_await run.wait_for(from, "order " + cid3 + " resting");
         run.step("5. trading resumes after the pause", active && rest3,
                  std::string(active ? "the exchange status says trading" : "the exchange status does not say trading") +
