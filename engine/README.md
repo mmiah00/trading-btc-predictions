@@ -12,6 +12,8 @@ Needs `cmake libboost-dev libssl-dev libsimdjson-dev`, the same as the recorder.
 cmake -S . -B build && cmake --build build
 ./build/engine_tests ../research/calendar/releases.csv
 ./build/pricing_tests
+./build/shadow_tests
+./build/account_tests
 cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 ```
 
@@ -26,12 +28,19 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `tokens` | Kalshi's rate limit (orders cost 10 tokens, cancels 2). Keeps a reserve so cancels still go through when orders have used up the budget. |
 | `kalshi_json` | Builds order requests and reads Kalshi's replies, order updates and fills. Says what a reply means: accepted, rejected, unknown (look it up, don't resend), rate-limited or paused. |
 | `ledger` | Writes every step to a journal on disk before acting on it, and rebuilds the orders from it after a restart. A line cut short by a crash is skipped; it was never acted on. |
+| `account_state` | Applies the private WebSocket channels (`fill`, `user_orders`, `market_positions`, `order_group_updates`) to the journal, a table of positions and the engine's order groups, and compares the journal with Kalshi's records: positions per market, and fills that add up to what each order reports. Notes orders and fills that aren't the engine's, and keeps every order group trigger. No network, so it is tested offline. |
 | `signer` | Signs each request with the API key (Ed25519 or RSA), as the recorder does. Refuses a private key that other users on the computer can read. |
-| `rest` | HTTPS requests to Kalshi over kept-alive connections. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. |
+| `rest` | HTTPS requests to Kalshi over kept-alive connections. Reads go to Kalshi's separate read host, everything else to the main one. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. |
+| `sync` | Brings the journal up to date from Kalshi's REST records (orders, fills, positions, cash), cancels one order (naming its market, so Kalshi sends the cancel to the right exchange shard), makes, triggers, resets and deletes order groups (naming their shard), and the kill switch: Cancel All, trigger every order group, then check and cancel what's left. |
+| `ws` | One signed WebSocket connection to Kalshi that reconnects by itself (with growing pauses) and drops a connection that goes quiet for 30 seconds. |
+| `account` | The engine's live view of its account: the restart procedure (kill switch, delete old order groups, connect, subscribe, then rebuild from REST and compare with the journal), the same check after every reconnect and every minute, one order group per event with a limit of 1 contract (deleted once the event settles), the kill switch while running, and `ready()`, the gate for new orders. A triggered group or the kill switch halts the account until a person restarts the engine. |
 | `kalshi_book` | Rebuilds Kalshi's order book for each strike from the recorded snapshots and changes, and keeps the list of strikes for each hour. A book stops being trusted after a lost message or an impossible change, until the next snapshot. |
 | `pricer` | Each second, p₁ for every strike of the event settling next: the chance the settlement average ends above it, from the model's forecast and the relayed index alone, never Kalshi's prices. Uses the same formula as the dashboard publisher (whose `tail`, `market` and `forecast` files it builds on). Says why it can't price (no index, a stale forecast, no strikes) and when it shouldn't trade (final minute, release hour). |
 | `tape` | Writes one line per second to the model tape: the inputs, their ages, the forecast used, and p₁ beside Kalshi's bid and ask for each strike that matters. Same file format as the recorder: one zstd file per UTC hour, `.part` while open. |
 | `params_log` | Reads `forecast_log.csv`, so a replay uses the forecast that was current at each moment. |
+| `feeds` | Reads the recorder's streams that pricing needs (index, market list, books, lost-message reports) up to a given moment. Shared by `kalshi_engine` and `kalshi_shadow`. |
+| `maker` | E9-M's quoting rule: which strike to rest one YES ask on (above the expected settlement, 3–20¢, at least p₁ + m, join only), the margin m = max(1¢, 2·Δ·σ$·√(L + D)), and when to cancel (data, the 10-minute cutoff, p₁ within m/2, outbid). It only decides; the live engine will reuse it. |
+| `shadow` | Runs the rule on recorded data with no orders and fills the hypothetical orders from the trades that followed, under a generous and a strict assumption about the queue. Marks each fill to p₁ 10, 60 and 300 seconds later and to Kalshi's result. |
 
 Taking orders are immediate-or-cancel. Resting orders are post-only, have an expiry time, and are canceled if Kalshi pauses trading.
 
@@ -48,9 +57,17 @@ Taking orders are immediate-or-cancel. Resting orders are post-only, have an exp
 ./build/kalshi_demo cancel ID                                # our client ID or Kalshi's order ID
 ./build/kalshi_demo cancel-all                               # the kill switch, then a check that nothing rests
 ./build/kalshi_demo sync                                     # bring the journal up to date with Kalshi
+./build/kalshi_demo feed-test                                # the private feeds and the restart check, end to end
+./build/kalshi_demo group-test                               # order groups and the kill switch, end to end
+./build/kalshi_demo demo-tests                               # the order mechanics tests (TRADING-MECHANISM Section 11)
+./build/kalshi_demo pause-test                               # cancel-on-pause, at the demo's daily pause
 ```
 
 Every order passes the risk checks and is written to the journal before it is sent. A request that gets no reply is looked up, never resent.
+
+`feed-test` runs the restart procedure, then checks that each order's news comes back on the WebSocket: a 1¢ bid seen resting, its cancel seen, a 1-contract take seen as a fill and a position (the cheapest contract offered at 30¢ or less), the journal agreeing with Kalshi, and a restart with an order resting that ends with the order canceled. It prints PASS, FAIL or SKIP for each step (SKIP when the demo book is too thin) and costs at most 30¢ of play money. On Dec 29 all six steps passed, with REST replies in 83–90 ms and each WebSocket update 90–102 ms after sending.
+
+`group-test` makes the event's order group (limit 1 contract), rests a 1¢ bid in it, triggers the group by hand (the bid is canceled and a new order is refused), resets it (orders are accepted again, but the account stays halted), trips it with two 1-contract takes, runs the kill switch with an order resting in a fresh group, and restarts, which deletes the old groups. On Dec 29 every step passed: a trigger canceled the group's order within about 100 ms, Kalshi let the second take fill and tripped the group a few milliseconds later, and the kill switch left nothing resting. The two-take step needs offers on the demo book and is skipped when they move away first, which is common.
 
 Kalshi charges a direct member's fee rounded up to $0.0001 on each fill (`money::taker_fee_e4`), not to the cent. The risk limits use the cent-rounded fee (`taker_fee_cents`), which is never smaller.
 
@@ -75,6 +92,22 @@ Two things to know:
 - **Live inputs can be about 5 seconds late.** The recorder flushes its files every 5 seconds. The tape records each input's age. Live quoting will need the engine's own WebSocket connection, which comes with the private feeds.
 - **The recorder's book files skip sequence numbers.** Kalshi numbers its acknowledgments in the same sequence as book messages, and the recorder writes those only to `recorder_events`. So when reading files, a jump in the numbers is not a lost message; the engine uses the recorder's own `gap` events instead.
 
+## Shadow quoting (E9-M)
+
+`build/kalshi_shadow` is E9-M's shadow phase (plan Section 13): the quoting rule run on each settled hour's recorded data, deciding every 0.2 seconds from what had been received by then. It places nothing. An order goes live L after the decision and stays live L after a cancel is decided, so trades during a cancel's flight still fill it. L is 1 second, a placeholder until cancel latency is measured from the server (Decision 85). Only trades whose taker bought YES can fill it, and two assumptions bracket the truth:
+
+- **generous:** any such trade at or above our price fills us;
+- **strict:** we wait behind everything offered at our price when we joined. A trade above our price fills us under both, since our level was empty then.
+
+```bash
+./build/kalshi_shadow --settles 2026-12-28T21:00:00Z --hours 5 --data DIR --params-log forecast_log.csv --out DIR
+./build/kalshi_shadow --catch-up        # every settled hour not yet in the output, at most 6 days back (the server, hourly)
+```
+
+It adds rows to `orders.csv`, `trades.csv` and `events.csv` in `--out` (default `~/engine/data/shadow_maker`). An hour takes about 2 seconds. On the server it runs as `kalshi-shadow.timer`, 7 minutes past each hour, once Kalshi has published the results; the health check alerts if a run fails. To read the results: `deploy/pull_shadow.sh <ip>`, then `Rscript research/maker/shadow_report.R`. The CSV files aren't archived, since they can be rebuilt from the recorded data in Azure.
+
+It is not pass or fail. It tests the code, bounds the fill rate, and shows whether fills come just before p₁ moves against the order. E9-M's pass rule is judged only on the live run.
+
 ## Still to build
 
-The private WebSocket feeds for fills and order updates (and the engine's own book feed, so quotes aren't 5 seconds late), matching our records against Kalshi's at start-up, order groups, quoting (E9-M), and the rest of the demo tests in `docs/TRADING-MECHANISM.md` Section 11.
+The engine's own book feed on the same WebSocket (so quotes aren't 5 seconds late), cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, and the rest of the demo tests in `docs/TRADING-MECHANISM.md` Section 11.

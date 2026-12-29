@@ -1,0 +1,22 @@
+[Unit]
+Description=E9-M shadow quoting: the quoting rule run on each settled hour's recorded data (holds no key, sends no orders)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+ExecStart=/home/azureuser/engine/kalshi_shadow --catch-up --data /home/azureuser/recorder/data/raw --params-log /home/azureuser/paper/data/publisher/forecast_log.csv --out /home/azureuser/engine/data/shadow_maker
+# An hour takes a few seconds; the first run catches up on up to six days.
+TimeoutStartSec=3000
+# The recorder comes first.
+Nice=19
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryMax=300M
+MemorySwapMax=300M
+OOMScoreAdjust=900
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/azureuser/engine/data
+PrivateTmp=yes

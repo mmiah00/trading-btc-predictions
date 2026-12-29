@@ -57,6 +57,11 @@ if systemctl is-enabled --quiet kalshi-engine 2>/dev/null; then
   fi
 fi
 
+# Shadow quoting (engine/deploy), once it is installed: its last hourly run must have worked.
+if systemctl is-enabled --quiet kalshi-shadow.timer 2>/dev/null && systemctl is-failed --quiet kalshi-shadow.service; then
+  problems+=("shadow quoting failed its last run")
+fi
+
 free_gb=$(( $(df --output=avail -B1 "$RAW" | tail -1) / 1000000000 ))
 (( free_gb < MIN_FREE_GB )) && problems+=("only $free_gb GB of disk left")
 

@@ -15,10 +15,10 @@
 //                            (default ~/paper/data/publisher/forecast.json)
 //          --params-log FILE publisher/forecast.R's forecast_log.csv: each moment gets the forecast current then
 //          --tape DIR        where the tape goes (default ~/engine/data); --print writes it to stdout instead
+#include "feeds.hpp"
 #include "kalshi_book.hpp"
 #include "params_log.hpp"
 #include "pricer.hpp"
-#include "tail.hpp"
 #include "tape.hpp"
 #include "util.hpp"
 #include <atomic>
@@ -50,9 +50,7 @@ std::optional<fs::file_time_type> mtime(const fs::path& p) {
 
 class Engine {
 public:
-    explicit Engine(const Options& o)
-        : o_(o), i5_(o.data, "kalshi_index_5hz"), i1_(o.data, "kalshi_index"), book_(o.data, "kalshi_book"),
-          list_(o.data, "kalshi_market_list"), events_(o.data, "recorder_events") {
+    explicit Engine(const Options& o) : o_(o), feeds_(o.data) {
         if (!o.params_log.empty()) {
             std::string error;
             if (!log_.load(o.params_log, error)) throw std::runtime_error(error);
@@ -60,43 +58,14 @@ public:
         }
     }
 
-    // Reads enough of the recorder's files to know the state at `now_ms`: the index of the last two minutes, the
-    // market list of the last 30 (a full one is saved at least every 10), and the books since the top of the hour,
-    // when Kalshi sends fresh snapshots of every book.
-    void start(int64_t now_ms) {
-        const int64_t hour = now_ms - now_ms % 3'600'000;
-        i5_.start_at(now_ms - 120'000);
-        i1_.start_at(now_ms - 120'000);
-        list_.start_at(now_ms - 30 * 60'000);
-        book_.start_at(hour);
-        events_.start_at(hour);
-        catch_up(now_ms);
-    }
-
-    // Everything received at or before `now_ms`. The recorder's reports of lost book messages are applied in time
-    // order with the book messages, so the snapshots it asks for afterwards restore trust.
-    void catch_up(int64_t now_ms) {
-        const int64_t until = now_ms * 1'000'000;
-        i5_.poll(until, [&](int64_t r, std::string_view l) { market_.index5(r, l); });
-        i1_.poll(until, [&](int64_t r, std::string_view l) { market_.index1(r, l); });
-        list_.poll(until, [&](int64_t, std::string_view l) { books_.market_list(l); });
-        std::vector<int64_t> gaps;
-        events_.poll(until, [&](int64_t r, std::string_view l) {
-            if (recorder_book_gap(l)) gaps.push_back(r);
-        });
-        size_t g = 0;
-        book_.poll(until, [&](int64_t r, std::string_view l) {
-            for (; g < gaps.size() && gaps[g] <= r; ++g) books_.lost();
-            books_.book(l);
-        });
-        for (; g < gaps.size(); ++g) books_.lost();
-    }
+    void start(int64_t now_ms) { feeds_.start(now_ms); }
+    void catch_up(int64_t now_ms) { feeds_.catch_up(now_ms); }
 
     Snapshot step(int64_t now_ms) {
         const Params* p = nullptr;
         if (use_log_) p = log_.at(now_ms);
         else p = live_params();
-        return price(now_ms, market_, books_, p);
+        return price(now_ms, feeds_.market(), feeds_.books(), p);
     }
 
     static std::string summary(const Snapshot& s) {
@@ -114,7 +83,8 @@ public:
     }
 
     std::string book_health() const {
-        return std::to_string(books_.gaps()) + " losses of book messages or inconsistent changes; " + std::to_string(books_.jumps()) +
+        const KalshiBooks& b = feeds_.books();
+        return std::to_string(b.gaps()) + " losses of book messages or inconsistent changes; " + std::to_string(b.jumps()) +
                " jumps in sequence numbers (Kalshi's acknowledgments are left out of the recorder's book files)";
     }
 
@@ -133,9 +103,7 @@ private:
     }
 
     Options o_;
-    StreamTail i5_, i1_, book_, list_, events_;
-    Market market_;
-    KalshiBooks books_{false};  // the recorder's files: its gap events, not sequence numbers, say what was lost
+    RecorderFeeds feeds_;
     ParamsLog log_;
     bool use_log_ = false;
     std::optional<Params> params_;

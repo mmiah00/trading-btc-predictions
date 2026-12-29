@@ -39,6 +39,48 @@ struct FillUpdate {
 // A fill WebSocket message: {"type": "fill", "msg": {...}}.
 std::optional<FillUpdate> parse_fill(const std::string& msg);
 
+// One market's position: contracts held (positive YES, negative NO) and money in micro-dollars (Kalshi sends
+// six-decimal dollar strings).
+struct PositionUpdate {
+    std::string ticker;
+    int64_t position_e2 = 0;
+    int64_t cost_e6 = 0;       // what the contracts still held cost, without fees
+    int64_t realized_e6 = 0;   // profit realized on this market
+    int64_t fees_e6 = 0;       // fees paid on this market
+};
+// A market_positions WebSocket message: {"type": "market_position", "msg": {"market_ticker", "position_fp",
+// "position_cost_dollars", "realized_pnl_dollars", "fees_paid_dollars", ...}}.
+std::optional<PositionUpdate> parse_market_position(const std::string& msg);
+// GET /portfolio/positions: {"market_positions": [{"ticker", "position_fp", "market_exposure_dollars", ...}], "cursor"}.
+// The same numbers as the WebSocket message under other names. Sets *cursor.
+std::vector<PositionUpdate> parse_positions(const std::string& body, std::string* cursor);
+
+// Order groups (checked December 29, 2026). Once the contracts matched by a group's orders in a rolling window (15 s in
+// production, 3 s on demo) exceed its limit, Kalshi cancels all its orders and refuses new ones in it until it is
+// reset. A group lives on one exchange shard, and every request on an existing group must name that shard
+// (exchange_index), or it goes to shard 0.
+struct OrderGroup {
+    std::string id;
+    int64_t limit_e2 = 0, exchange_index = 0;
+    bool triggered = false;            // Kalshi's is_auto_cancel_enabled
+    std::vector<std::string> orders;   // its resting orders' IDs (in the reply for one group only)
+};
+// POST /portfolio/order_groups/create, with a limit in whole contracts.
+std::string order_group_body(int64_t contracts, int64_t exchange_index);
+// Its reply: the new group's ID, "" if unreadable.
+std::string parse_order_group_created(const std::string& body);
+// GET /portfolio/order_groups.
+std::vector<OrderGroup> parse_order_groups(const std::string& body);
+// GET /portfolio/order_groups/{id}, whose reply leaves the ID out: it is set from `id`.
+std::optional<OrderGroup> parse_order_group(const std::string& body, const std::string& id);
+// An order_group_updates WebSocket message. event_type: created, triggered, reset, deleted or limit_updated. Unlike
+// the other private channels this one has sequence numbers.
+struct GroupUpdate {
+    std::string event_type, id;
+    int64_t limit_e2 = 0, ts_ms = 0, sid = 0, seq = 0;
+};
+std::optional<GroupUpdate> parse_group_update(const std::string& msg);
+
 // GET /markets: each strike's best YES bid and ask with their sizes (size 0 means nothing there). Sets *cursor.
 struct Quote {
     std::string ticker, event, status;

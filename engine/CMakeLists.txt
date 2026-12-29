@@ -21,14 +21,15 @@ if(SANITIZE)
 endif()
 
 # The parts that need no network: money, timing rules, risk limits, order states and the journal, message formats.
-add_library(engine_core STATIC src/money.cpp src/schedule.cpp src/orders.cpp src/risk.cpp src/kalshi_json.cpp src/ledger.cpp)
+add_library(engine_core STATIC src/money.cpp src/schedule.cpp src/orders.cpp src/risk.cpp src/kalshi_json.cpp src/ledger.cpp
+            src/account_state.cpp)
 target_include_directories(engine_core PUBLIC src)
 target_link_libraries(engine_core PUBLIC ${SIMDJSON_LIB})
 
 # Signed requests to Kalshi. Only the demo exchange's address is defined.
-add_library(engine_net STATIC src/signer.cpp src/rest.cpp)
+add_library(engine_net STATIC src/signer.cpp src/rest.cpp src/sync.cpp src/ws.cpp src/account.cpp)
 target_include_directories(engine_net PUBLIC src)
-target_link_libraries(engine_net PUBLIC Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+target_link_libraries(engine_net PUBLIC engine_core Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 
 # The model's inputs, compiled from the dashboard publisher's own files so both price with the same code (plan
 # Decision 84): following the recorder's files, the relayed index and prints, and R's forecast carried forward each
@@ -40,12 +41,16 @@ target_include_directories(model_inputs PUBLIC ${PUBLISHER_SRC} ${CMAKE_CURRENT_
 target_link_libraries(model_inputs PUBLIC ${SIMDJSON_LIB} ${ZSTD_LIB})
 
 # Fair value for every strike, Kalshi's books, and the model tape.
-add_library(engine_pricing STATIC src/kalshi_book.cpp src/pricer.cpp src/tape.cpp src/params_log.cpp)
+add_library(engine_pricing STATIC src/kalshi_book.cpp src/pricer.cpp src/tape.cpp src/params_log.cpp src/feeds.cpp
+            src/maker.cpp src/shadow.cpp)
 target_include_directories(engine_pricing PUBLIC src)
 target_link_libraries(engine_pricing PUBLIC engine_core model_inputs)
 
 add_executable(kalshi_engine src/engine_main.cpp)
 target_link_libraries(kalshi_engine PRIVATE engine_pricing)
+
+add_executable(kalshi_shadow src/shadow_main.cpp)
+target_link_libraries(kalshi_shadow PRIVATE engine_pricing)
 
 add_executable(kalshi_demo src/kalshi_demo.cpp)
 target_link_libraries(kalshi_demo PRIVATE engine_core engine_net)
@@ -55,9 +60,17 @@ target_compile_definitions(kalshi_demo PRIVATE ENGINE_DATA_DIR="${ENGINE_DATA_DI
 add_executable(engine_tests tests/test_engine.cpp)
 target_link_libraries(engine_tests PRIVATE engine_core engine_net)
 
+add_executable(account_tests tests/test_account.cpp)
+target_link_libraries(account_tests PRIVATE engine_core)
+
 add_executable(pricing_tests tests/test_pricing.cpp)
 target_link_libraries(pricing_tests PRIVATE engine_pricing)
 
+add_executable(shadow_tests tests/test_shadow.cpp)
+target_link_libraries(shadow_tests PRIVATE engine_pricing)
+
 enable_testing()
 add_test(NAME engine_tests COMMAND engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/../research/calendar/releases.csv)
+add_test(NAME account_tests COMMAND account_tests)
 add_test(NAME pricing_tests COMMAND pricing_tests)
+add_test(NAME shadow_tests COMMAND shadow_tests)

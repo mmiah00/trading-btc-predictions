@@ -1,0 +1,10 @@
+[Unit]
+Description=E9-M shadow quoting (schedule): 7 minutes past each hour, once Kalshi has published the results
+
+[Timer]
+OnCalendar=*:07
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

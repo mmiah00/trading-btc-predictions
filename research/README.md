@@ -62,6 +62,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/nowcast/nowcast.R`: which live price is closest to Kalshi's index right now (below)
 - `Rscript research/market_test/buckets.R`: the Kalshi comparison broken down by strike position (near, middle, far), with one-contract fees
 - `Rscript research/longshot/longshot.R`: experiment E9, whether buying NO on cheap upside strikes pays (below)
+- `Rscript research/maker/shadow_report.R`: E9-M's shadow quoting so far: fill rates and markouts (below)
 - `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
 - `Rscript research/ladder/ladder.R`: experiment E4, whether a strike priced out of line with its neighbours pays (below)
 
@@ -219,6 +220,19 @@ The rule (`b_longshot_taker` in the registry) was fixed before any of these pric
 **Result (December 28, 2026): rejected.** Over 35,136 qualifying strikes on 6,382 events, buying NO made −0.21¢ per contract after fees (−0.73 to +0.29). The bias is real, since YES settled 0.8 to 2.3 points less often than its mid in every band and at both checkpoints, but half the spread plus the fee costs about as much. The resting-order version, which pays neither, is still to be tested. November not used.
 
 Tests: `Rscript research/longshot/tests/test_longshot.R`
+
+## E9-M: resting orders, in shadow
+
+E9-M rests one YES ask per hour on a cheap upside strike, priced from the model's own probability p₁, and scores fills by markouts (plan Section 13; `b_longshot_maker` in the registry). Before any money is at risk, the engine runs the rule on each settled hour's recorded data (`engine/README.md`, "Shadow quoting"). The report reads its CSV files:
+
+```bash
+engine/deploy/pull_shadow.sh <ip>            # copy them from the server to data/shadow_maker
+Rscript research/maker/shadow_report.R
+```
+
+It shows, for a generous and a strict fill assumption: the share of hours that filled (E9-M needs about a quarter), the markouts at 0, 10, 60 and 300 seconds and at settlement, by time left and session, fills that came while a cancel was in flight, and how orders ended. Markout for a sold YES is price − 100·p₁ in cents, with no maker fee. It is not pass or fail.
+
+Tests: `Rscript research/maker/tests/test_maker.R`
 
 ## E4: one strike out of line
 

@@ -129,6 +129,30 @@ std::optional<FillUpdate> parse_fill(const std::string& msg) {
     return f;
 }
 
+std::optional<PositionUpdate> parse_market_position(const std::string& msg) {
+    dom::element doc, m;
+    if (!parse(msg, doc) || text(doc, "type") != "market_position" || doc["msg"].get(m)) return std::nullopt;
+    PositionUpdate p{text(m, "market_ticker"), fixed(m, "position_fp", 2), fixed(m, "position_cost_dollars", 6),
+                     fixed(m, "realized_pnl_dollars", 6), fixed(m, "fees_paid_dollars", 6)};
+    if (p.ticker.empty() || !money::count_e2(text(m, "position_fp"))) return std::nullopt;
+    return p;
+}
+
+std::vector<PositionUpdate> parse_positions(const std::string& body, std::string* cursor) {
+    std::vector<PositionUpdate> out;
+    dom::element doc;
+    dom::array a;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc) || doc["market_positions"].get_array().get(a)) return out;
+    for (dom::element m : a) {
+        PositionUpdate p{text(m, "ticker"), fixed(m, "position_fp", 2), fixed(m, "market_exposure_dollars", 6),
+                         fixed(m, "realized_pnl_dollars", 6), fixed(m, "fees_paid_dollars", 6)};
+        if (!p.ticker.empty()) out.push_back(p);
+    }
+    if (cursor) *cursor = text(doc, "cursor");
+    return out;
+}
+
 std::vector<Quote> parse_markets(const std::string& body, std::string* cursor) {
     std::vector<Quote> out;
     dom::element doc;
@@ -182,6 +206,57 @@ std::string transfer_body(int64_t from_shard, int64_t to_shard, int64_t cents, c
     return "{\"source\":\"event_contract\",\"destination\":\"event_contract\",\"amount\":" + std::to_string(cents * 100) +
            ",\"source_exchange_shard\":" + std::to_string(from_shard) + ",\"destination_exchange_shard\":" + std::to_string(to_shard) +
            ",\"source_subaccount\":0,\"destination_subaccount\":0,\"client_transfer_id\":" + json_quote(transfer_id) + "}";
+}
+
+std::string order_group_body(int64_t contracts, int64_t exchange_index) {
+    return "{\"contracts_limit\":" + std::to_string(contracts) + ",\"exchange_index\":" + std::to_string(exchange_index) + "}";
+}
+
+std::string parse_order_group_created(const std::string& body) {
+    dom::element doc;
+    return parse(body, doc) ? text(doc, "order_group_id") : "";
+}
+
+static OrderGroup group_fields(dom::element g, const std::string& id) {
+    OrderGroup out;
+    out.id = id.empty() ? text(g, "id") : id;
+    out.limit_e2 = fixed(g, "contracts_limit_fp", 2);
+    out.exchange_index = whole(g, "exchange_index");
+    bool b = false;
+    if (!g["is_auto_cancel_enabled"].get_bool().get(b)) out.triggered = b;
+    dom::array a;
+    if (!g["orders"].get_array().get(a))
+        for (dom::element o : a) {
+            std::string_view v;
+            if (!o.get_string().get(v)) out.orders.emplace_back(v);
+        }
+    return out;
+}
+
+std::vector<OrderGroup> parse_order_groups(const std::string& body) {
+    std::vector<OrderGroup> out;
+    dom::element doc;
+    dom::array a;
+    if (!parse(body, doc) || doc["order_groups"].get_array().get(a)) return out;
+    for (dom::element g : a)
+        if (auto x = group_fields(g, ""); !x.id.empty()) out.push_back(std::move(x));
+    return out;
+}
+
+std::optional<OrderGroup> parse_order_group(const std::string& body, const std::string& id) {
+    dom::element doc;
+    bool b = false;
+    if (!parse(body, doc) || doc["is_auto_cancel_enabled"].get_bool().get(b)) return std::nullopt;
+    return group_fields(doc, id);
+}
+
+std::optional<GroupUpdate> parse_group_update(const std::string& msg) {
+    dom::element doc, m;
+    if (!parse(msg, doc) || text(doc, "type") != "order_group_updates" || doc["msg"].get(m)) return std::nullopt;
+    GroupUpdate u{text(m, "event_type"), text(m, "order_group_id"), fixed(m, "contracts_limit_fp", 2), whole(m, "ts_ms"),
+                  whole(doc, "sid"), whole(doc, "seq")};
+    if (u.event_type.empty() || u.id.empty()) return std::nullopt;
+    return u;
 }
 
 std::optional<OrderUpdate> parse_order(const std::string& body) {

@@ -18,14 +18,14 @@ Rest::Rest(asio::ssl::context& tls, Venue v, const Signer* signer, std::chrono::
     : tls_(tls), v_(std::move(v)), signer_(signer), timeout_(timeout) {}
 Rest::~Rest() = default;
 
-asio::awaitable<std::unique_ptr<Rest::Conn>> Rest::open() {
+asio::awaitable<std::unique_ptr<Rest::Conn>> Rest::open(const std::string& host) {
     auto ex = co_await asio::this_coro::executor;
     auto c = std::make_unique<Conn>(ex, tls_);
-    if (!SSL_set_tlsext_host_name(c->s.native_handle(), v_.rest_host.c_str())) throw std::runtime_error("SNI failed");
+    if (!SSL_set_tlsext_host_name(c->s.native_handle(), host.c_str())) throw std::runtime_error("SNI failed");
     c->s.set_verify_mode(asio::ssl::verify_peer);
-    c->s.set_verify_callback(asio::ssl::host_name_verification(v_.rest_host));
+    c->s.set_verify_callback(asio::ssl::host_name_verification(host));
     tcp::resolver resolver(ex);
-    auto addrs = co_await resolver.async_resolve(v_.rest_host, "443", use_awaitable);
+    auto addrs = co_await resolver.async_resolve(host, "443", use_awaitable);
     auto& sock = beast::get_lowest_layer(c->s);
     sock.expires_after(timeout_);
     co_await sock.async_connect(addrs, use_awaitable);
@@ -37,21 +37,23 @@ asio::awaitable<std::unique_ptr<Rest::Conn>> Rest::open() {
 asio::awaitable<HttpReply> Rest::call(http::verb method, std::string path, std::string body) {
     HttpReply out;
     int limited = 0;
+    const std::string& host = method == http::verb::get && !v_.read_host.empty() ? v_.read_host : v_.rest_host;
+    auto& idle = idle_[host];
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::unique_ptr<Conn> c;
         int64_t now = wall_ns();
-        while (!idle_.empty() && !c) {
-            auto k = std::move(idle_.back());
-            idle_.pop_back();
+        while (!idle.empty() && !c) {
+            auto k = std::move(idle.back());
+            idle.pop_back();
             if (now - k->idle_since_ns < max_idle_ns) c = std::move(k);
         }
         bool reused = c != nullptr;
         out = HttpReply{};
         try {
-            if (!c) c = co_await open();
+            if (!c) c = co_await open(host);
             std::string target = v_.prefix + path;
             http::request<http::string_body> req{method, target, 11};
-            req.set(http::field::host, v_.rest_host);
+            req.set(http::field::host, host);
             req.set(http::field::user_agent, "kalshi-engine/1.0");
             req.set(http::field::accept, "application/json");
             if (signer_)
@@ -77,11 +79,13 @@ asio::awaitable<HttpReply> Rest::call(http::verb method, std::string path, std::
             out.body = std::move(p.get().body());
             if (p.get().keep_alive()) {
                 c->idle_since_ns = wall_ns();
-                idle_.push_back(std::move(c));
+                idle.push_back(std::move(c));
             }
             // A read refused for rate is tried again after a pause (0.25, 0.5, then 1 s). A refused write is
             // returned: it was not processed, and the caller decides.
+            if (out.status == 429) ++rate_limited_;
             if (out.status == 429 && method == http::verb::get && limited < 3) {
+                rate_wait_ms_ += 250 << limited;
                 asio::steady_timer t(co_await asio::this_coro::executor, std::chrono::milliseconds(250 << limited++));
                 co_await t.async_wait(use_awaitable);
                 --attempt;
