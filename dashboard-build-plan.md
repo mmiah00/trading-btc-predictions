@@ -181,16 +181,17 @@ export const Signals = z.strictObject({
   })),
 });
 
+// Percentages of the bankroll, never dollars (Section 14, choice 1).
 const Book = z.strictObject({
   days: z.array(z.strictObject({
-    date: z.iso.date(), events: z.number().int().nonnegative(), netUsd: z.number(),
+    date: z.iso.date(), events: z.number().int().nonnegative(), netPct: z.number(),
   })),
   summary: z.strictObject({
-    netUsd: z.number(),
+    netPct: z.number(),
     events: z.number().int().nonnegative(),
-    meanPerEventUsd: z.number().nullable(),
-    ci95Usd: z.tuple([z.number(), z.number()]).nullable(),
-    maxDrawdownUsd: z.number().nonnegative(),
+    meanPerEventPct: z.number().nullable(),
+    ci95Pct: z.tuple([z.number(), z.number()]).nullable(),
+    maxDrawdownPct: z.number().nonnegative(),
   }),
 });
 

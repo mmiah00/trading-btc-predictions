@@ -18,20 +18,20 @@ describe("PortfolioSection", () => {
   it("opens on the live record with the report's four numbers", () => {
     show("normal");
     expect(tab("Live trading").getAttribute("aria-pressed")).toBe("true");
-    expect(stat("Net result after fees")).toContain("−$8.01");
+    expect(stat("Net result after fees")).toContain("−32.11%");
     expect(stat("Hourly events traded")).toContain("468");
-    expect(stat("Average per event")).toContain("−1.71¢");
-    expect(stat("Average per event")).toContain("95% range −5.68¢ to +2.26¢");
+    expect(stat("Average per event")).toContain("−0.07%");
+    expect(stat("Average per event")).toContain("95% range −0.23% to +0.09%");
     expect(stat("Average per event")).toContain("Not yet clearly different from zero");
-    expect(stat("Largest fall from a peak")).toContain("$9.99");
+    expect(stat("Largest fall from a peak")).toContain("39.95%");
     expect(screen.queryByText(/hypothetical performance/)).toBeNull();
   });
 
   it("draws the running total, break-even and the largest fall, with a row per day", () => {
     const { container } = show("normal");
     expect(container.querySelector('[data-layer="total"]')!.getAttribute("d")).toMatch(/^M[\d.]+,[\d.]+L/);
-    expect(container.querySelector('[data-layer="fall"]')!.textContent).toBe("Largest fall from a peak: $9.99");
-    expect(screen.getByText("Break-even $0")).toBeTruthy();
+    expect(container.querySelector('[data-layer="fall"]')!.textContent).toBe("Largest fall from a peak: 39.95%");
+    expect(screen.getByText("Break-even 0%")).toBeTruthy();
     expect(container.querySelectorAll("details tbody tr")).toHaveLength(39);
     expect(container.querySelector("details tbody tr")!.textContent).toMatch(/^Dec 27 \(so far\)/);
   });
@@ -41,7 +41,7 @@ describe("PortfolioSection", () => {
     expect(screen.getByText("Updated after every hourly settlement · through 10:00 AM ET")).toBeTruthy();
     expect(screen.getByText(/to Dec 27 \(so far\)/)).toBeTruthy();
     expect(container.querySelector('[data-layer="open"]')).not.toBeNull();
-    expect(screen.getByText("−$8.01 so far")).toBeTruthy();
+    expect(screen.getByText("−32.11% so far")).toBeTruthy();
   });
 
   it("draws a finished day solid once its 11 PM settlement is in", () => {
@@ -65,13 +65,13 @@ describe("PortfolioSection", () => {
     fireEvent.click(tab("Paper trading"));
     expect(tab("Paper trading").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText(/hypothetical performance results that have certain inherent limitations/)).toBeTruthy();
-    expect(stat("Net result after fees")).toContain("+$12.25");
+    expect(stat("Net result after fees")).toContain("+49.47%");
   });
 
   it("says there are no live trades yet instead of showing zeros", () => {
     const { container } = show("no-trades");
     expect(screen.getByText("No live trades yet")).toBeTruthy();
-    expect(container.textContent).not.toMatch(/\$0\.00|None yet/);
+    expect(container.textContent).not.toMatch(/\$|0\.00%|None yet/);
     expect(container.querySelector("svg")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "See paper trading" }));
     expect(tab("Paper trading").getAttribute("aria-pressed")).toBe("true");
@@ -83,8 +83,8 @@ describe("PortfolioSection", () => {
     const pad = container.querySelector<SVGRectElement>('rect[tabindex="0"]')!;
     fireEvent.focus(pad);
     expect(screen.getByRole("status").textContent).toContain("after Sun, Dec 27, so far");
-    expect(screen.getByRole("status").textContent).toContain("−$8.01 in total");
-    expect(screen.getByRole("status").textContent).toContain("+$0.26 that day so far");
+    expect(screen.getByRole("status").textContent).toContain("−32.11% in total");
+    expect(screen.getByRole("status").textContent).toContain("+1.05% that day so far");
     fireEvent.keyDown(pad, { key: "ArrowLeft" });
     expect(screen.getByRole("status").textContent).toContain("after Sat, Dec 26");
     expect(screen.getByRole("status").textContent).not.toContain("so far");
