@@ -65,6 +65,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/maker/shadow_report.R`: E9-M's shadow quoting so far: fill rates and markouts (below)
 - `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
 - `Rscript research/ladder/ladder.R`: experiment E4, whether a strike priced out of line with its neighbours pays (below)
+- `research/backtest/backtest.ipynb`: the backtest notebook: what paper trading's rule made, its hit rate, and how accurate the model's chances are (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
 
@@ -111,6 +112,27 @@ The server makes two decisions for every hour, 30 and 15 minutes before it settl
 - For an alert when decisions stop, make another healthchecks.io check (period 45 minutes, grace 60), and add `PAPER_PING_URL=...` to `recorder/deploy/ops.env`. Then run `recorder/deploy/deploy_ops.sh`.
 
 Tests: `Rscript research/model/tests/test_model.R`
+
+## Backtest and the go-live check
+
+`research/backtest/backtest.ipynb` is an R notebook (open it in VS Code with the **R** kernel, from `Rscript -e 'install.packages("IRkernel"); IRkernel::installspec(name = "ir", displayname = "R")'`). It replays paper trading's exact rule (model version 6) on the market test's quotes and reports what it made, how often its trades won against the hit rate needed to break even, and how often the model's chances came true, against Kalshi's prices and over every hour since January 2025. Rerun it with `jupyter nbconvert --to notebook --execute --inplace research/backtest/backtest.ipynb`.
+
+**Result on February to October 2026 (December 29):**
+- **Center:** the history's price (the Coinbase and Bitstamp average) ran about $4 below Kalshi's settlement index in 2026 ($7 above it in 2024), so the backtest adds each month's gap from the 90 days before it, as paper trading centers on the index (`center_offset`). Without it the rule bought NO 86% of the time and looked better at 30 minutes (+2.5¢) than it was.
+- **Trades:** centered, 484 trades from May to October. +0.1¢ per contract 30 minutes before (hit rate 46.6% against a break-even of 46.4%) and −1.0¢ 15 minutes before (52.3% against 53.3%). Together −0.4¢ (−3.5 to +2.6), −$1.90 in all. The model expected 2 to 3 points more wins than happened, and trades claiming bigger edges didn't pay more, so its disagreements with Kalshi are mostly noise.
+- **Chances:** well calibrated. Over 16,047 hours each group came true within about a point of what it said, and the model called the right side of about 80% of strikes. Kalshi's prices are as accurate: Brier 0.1245 against the model's 0.1248, both calling 82% right. The trusted chance ties Kalshi.
+- **Does the model add anything to Kalshi's price?** A forecast-encompassing test (`encompassing`) gives the model a weight of about 0.4 next to Kalshi's mid with hindsight (95% range 0.2 to 0.7), mostly from long shots and heavy favorites; between 25¢ and 75¢ the range includes 0. Fitted month by month, as paper trading must, the trusted chance ties Kalshi's mid (Brier 0.1261 against 0.1260) and sits 0.9¢ from it at the median, less than the spread and fee. So taking Kalshi's price is not a source of profit; the model's use is as fair value for resting orders (E9-M).
+
+**The go-live check** (Decision 54) runs the same rule once on the go-live stretch (events settling December 1 to 28, 2026), with the model refitted on earlier data only. It passes if the average profit per contract after fees, over both decision times, is above zero. The definition is in `golive.R` and was fixed on December 29, before any December result was looked at. **On hold:** with the rule worth about 0¢ on February to October, one month would be a coin flip and would spend the only unused month, so December stays sealed until a candidate looks real on other data.
+
+```bash
+Rscript research/backtest/golive.R forecasts    # the model's forecasts for the stretch, fitted on data before December 1
+Rscript research/backtest/download.R            # Kalshi's one-minute quotes for those hours (about half an hour)
+Rscript research/backtest/golive.R check        # how complete the data is, with no results
+Rscript research/backtest/golive.R --final      # once, after the definition is committed; logged in registry/holdout.csv
+```
+
+The notebook's Section 4 then shows the saved result. Tests: `Rscript research/backtest/tests/test_backtest.R`
 
 ## E1: Kalshi's catch-up delay
 

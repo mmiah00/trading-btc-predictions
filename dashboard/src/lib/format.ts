@@ -29,6 +29,7 @@ const nyDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric",
 
 export const timeET = (t: number | string) => `${nyTime.format(new Date(t))} ET`;
 export const clockET = (t: number | string) => nyTime.format(new Date(t)); // "11:00 AM", for axes
+export const minuteET = (t: number | string) => clockET(t).replace(/\s*[AP]M$/, ""); // "4:10", for minute ticks
 const nyHour = new Intl.DateTimeFormat("en-US", { hour: "numeric", timeZone: "America/New_York" });
 export const hourET = (t: number | string) => nyHour.format(new Date(t)); // "8 AM", for hour ticks
 export const dayET = (t: number | string) => nyDay.format(new Date(t));

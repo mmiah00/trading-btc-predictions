@@ -1,23 +1,30 @@
 // The engine's live loop, first part (plan Decision 84): each second it prices every strike of the event settling next
-// from the model's forecast and the relayed index, and writes the model tape (Decision 21, tape.hpp). It holds no key
-// and sends no orders.
+// from the model's forecast and the relayed index, and writes the model tape (Decision 21, tape.hpp). It sends no
+// orders.
 //
-// For now it reads the recorder's files, as the dashboard publisher does. The recorder flushes them every 5 seconds,
-// so live inputs can be up to about 5 seconds late; the tape records each input's age. Live quoting (E9-M) needs the
-// engine's own WebSocket, which comes with the private feeds. Replays of recorded files are exact: each second sees
-// only what had been received by then.
+// Live, it takes Kalshi's books and the relayed index from its own WebSocket (--feed kalshi, market_feed.hpp), as
+// they arrive. Its key only signs the connection, and the real exchange's address is read-only (rest.hpp). With
+// --feed recorder it reads the recorder's files instead, as the dashboard publisher does: the recorder flushes them
+// every 5 seconds, so inputs can be up to about 5 seconds late; the tape records each input's age. Replays always read
+// the recorder's files and are exact: each second sees only what the recorder had received by then.
 //
-//   kalshi_engine                              live: writes ~/engine/data/engine_tape/<date>/...
+//   kalshi_engine --feed kalshi --key-dir DIR  live from its own feed: writes ~/engine/data/engine_tape/<date>/...
+//   kalshi_engine --feed recorder              live from the recorder's files
 //   kalshi_engine --replay 2026-12-28T21:00:00Z --seconds 3600 --params-log forecast_log.csv --print
 //                                              a recorded hour, as fast as it can, one tape line per second on stdout
-// Options: --data DIR        the recorder's files (default ~/recorder/data/raw)
+// Options: --key-dir DIR     the Kalshi key that signs the feed's connection (key_id, private_key.pem); required with
+//                            --feed kalshi
+//          --venue prod|demo the exchange whose data the feed follows (default prod)
+//          --data DIR        the recorder's files (default ~/recorder/data/raw)
 //          --params FILE     publisher/forecast.R's forecast.json, reread when it changes
 //                            (default ~/paper/data/publisher/forecast.json)
 //          --params-log FILE publisher/forecast.R's forecast_log.csv: each moment gets the forecast current then
 //          --tape DIR        where the tape goes (default ~/engine/data); --print writes it to stdout instead
 #include "feeds.hpp"
 #include "kalshi_book.hpp"
+#include "market_feed.hpp"
 #include "params_log.hpp"
+#include "sync.hpp"
 #include "pricer.hpp"
 #include "tape.hpp"
 #include "util.hpp"
@@ -36,7 +43,7 @@ namespace {
 std::atomic<bool> stopping{false};
 
 struct Options {
-    std::string data, params, params_log, tape;
+    std::string data, params, params_log, tape, feed, key_dir, venue = "prod";
     int64_t replay_ms = -1, seconds = -1;
     bool print = false;
 };
@@ -48,9 +55,10 @@ std::optional<fs::file_time_type> mtime(const fs::path& p) {
     return t;
 }
 
+// The forecast and the pricing; the books and the index come from the caller (the recorder's files or the feed).
 class Engine {
 public:
-    explicit Engine(const Options& o) : o_(o), feeds_(o.data) {
+    explicit Engine(const Options& o) : o_(o) {
         if (!o.params_log.empty()) {
             std::string error;
             if (!log_.load(o.params_log, error)) throw std::runtime_error(error);
@@ -58,14 +66,11 @@ public:
         }
     }
 
-    void start(int64_t now_ms) { feeds_.start(now_ms); }
-    void catch_up(int64_t now_ms) { feeds_.catch_up(now_ms); }
-
-    Snapshot step(int64_t now_ms) {
+    Snapshot step(int64_t now_ms, const Market& market, const KalshiBooks& books) {
         const Params* p = nullptr;
         if (use_log_) p = log_.at(now_ms);
         else p = live_params();
-        return price(now_ms, feeds_.market(), feeds_.books(), p);
+        return price(now_ms, market, books, p);
     }
 
     static std::string summary(const Snapshot& s) {
@@ -82,10 +87,18 @@ public:
         return o.str();
     }
 
-    std::string book_health() const {
-        const KalshiBooks& b = feeds_.books();
+    static std::string book_health(const KalshiBooks& b) {
         return std::to_string(b.gaps()) + " losses of book messages or inconsistent changes; " + std::to_string(b.jumps()) +
                " jumps in sequence numbers (Kalshi's acknowledgments are left out of the recorder's book files)";
+    }
+
+    static std::string feed_health(const MarketFeed& f) {
+        const MarketFeedState& s = f.state();
+        return "feed: " + std::to_string(f.socket().connections()) + " connection(s), " + std::to_string(s.messages()) + " messages, " +
+               std::to_string(s.gaps()) + " gap(s) and " + std::to_string(s.snapshot_requests()) + " snapshot request(s), " +
+               std::to_string(s.index_gaps()) + " index gap(s), " + std::to_string(s.errors()) + " error(s) from Kalshi, " +
+               std::to_string(f.lists()) + " market lists; " + std::to_string(s.trusted()) + " of " + std::to_string(s.wanted().size()) +
+               " books trusted";
     }
 
 private:
@@ -103,7 +116,6 @@ private:
     }
 
     Options o_;
-    RecorderFeeds feeds_;
     ParamsLog log_;
     bool use_log_ = false;
     std::optional<Params> params_;
@@ -128,6 +140,9 @@ Options parse(int argc, char** argv) {
         else if (a == "--params") o.params = value();
         else if (a == "--params-log") o.params_log = value();
         else if (a == "--tape") o.tape = value();
+        else if (a == "--feed") o.feed = value();
+        else if (a == "--key-dir") o.key_dir = value();
+        else if (a == "--venue") o.venue = value();
         else if (a == "--print") o.print = true;
         else if (a == "--seconds") o.seconds = std::stoll(value());
         else if (a == "--replay") {
@@ -135,20 +150,26 @@ Options parse(int argc, char** argv) {
             if (o.replay_ms < 0) throw std::invalid_argument("--replay needs a time like 2026-12-28T21:00:00Z");
         } else throw std::invalid_argument("unknown option " + a);
     }
+    if (o.replay_ms < 0 && o.feed != "kalshi" && o.feed != "recorder") throw std::invalid_argument("live, --feed must be kalshi or recorder");
+    if (o.replay_ms >= 0 && !o.feed.empty() && o.feed != "recorder") throw std::invalid_argument("a replay reads the recorder's files");
+    // No default key: on a laptop ~/.kalshi may hold a key that can trade.
+    if (o.feed == "kalshi" && o.key_dir.empty()) throw std::invalid_argument("--feed kalshi needs --key-dir");
+    if (o.venue != "prod" && o.venue != "demo") throw std::invalid_argument("--venue must be prod or demo");
     return o;
 }
 
 // A replay, as fast as it can go: one step per simulated second.
 int replay(const Options& o) {
     Engine engine(o);
+    RecorderFeeds feeds(o.data);
     const int64_t start = o.replay_ms - o.replay_ms % 1000;
-    engine.start(start);
+    feeds.start(start);
     std::unique_ptr<TapeWriter> tape;
     if (!o.print) tape = std::make_unique<TapeWriter>(o.tape);
     const int64_t seconds = o.seconds > 0 ? o.seconds : 60;
     for (int64_t now = start; now < start + seconds * 1000 && !stopping; now += 1000) {
-        engine.catch_up(now);
-        const Snapshot s = engine.step(now);
+        feeds.catch_up(now);
+        const Snapshot s = engine.step(now, feeds.market(), feeds.books());
         const int64_t ns = now * 1'000'000;
         if (tape) {
             tape->write(ns, tape_line(s, ns));
@@ -163,18 +184,19 @@ int replay(const Options& o) {
         tape->finish();
         log_line("wrote " + std::to_string(tape->lines()) + " tape lines; last file " + tape->current_file());
     }
-    log_line(engine.book_health());
+    log_line(Engine::book_health(feeds.books()));
     return 0;
 }
 
-int live(const Options& o) {
+int live_recorder(const Options& o) {
     Engine engine(o);
-    engine.start(wall_ms());
+    RecorderFeeds feeds(o.data);
+    feeds.start(wall_ms());
     std::unique_ptr<TapeWriter> tape;
     if (!o.print) tape = std::make_unique<TapeWriter>(o.tape);
     const int64_t began = wall_ms();
     int64_t last = -1;
-    log_line("pricing each second; tape " + (tape ? o.tape + "/engine_tape" : std::string("to stdout")));
+    log_line("pricing each second from the recorder's files; tape " + (tape ? o.tape + "/engine_tape" : std::string("to stdout")));
     while (!stopping) {
         // 150 ms after each second; the second itself is priced with what had arrived by then.
         const int64_t now = wall_ms();
@@ -183,8 +205,8 @@ int live(const Options& o) {
         if (second == last) continue;
         last = second;
         if (o.seconds > 0 && second - began >= o.seconds * 1000) break;
-        engine.catch_up(second);
-        const Snapshot s = engine.step(second);
+        feeds.catch_up(second);
+        const Snapshot s = engine.step(second, feeds.market(), feeds.books());
         const int64_t ns = wall_ms() * 1'000'000;
         if (tape) {
             tape->write(ns, tape_line(s, ns));
@@ -198,6 +220,66 @@ int live(const Options& o) {
     log_line("stopped");
     return 0;
 }
+
+// Live from the engine's own feed: one thread runs the WebSocket, the market list and the pricing each second.
+int live_feed(const Options& o) {
+    Engine engine(o);
+    Signer signer(o.key_dir + "/key_id", o.key_dir + "/private_key.pem");
+    asio::io_context io(1);
+    asio::ssl::context tls(asio::ssl::context::tls_client);
+    tls.set_default_verify_paths();
+    Rest rest(tls, o.venue == "demo" ? demo_venue() : prod_data_venue(), &signer);
+    MarketFeed feed(io, tls, rest, &signer);
+    feed.log = [](const std::string& l) { log_line("feed: " + l); };
+    std::unique_ptr<TapeWriter> tape;
+    if (!o.print) tape = std::make_unique<TapeWriter>(o.tape);
+    log_line("pricing each second from Kalshi's " + rest.venue().name + " (" + rest.venue().ws_host + "); tape " +
+             (tape ? o.tape + "/engine_tape" : std::string("to stdout")));
+
+    asio::co_spawn(
+        io,
+        [&]() -> asio::awaitable<void> {
+            co_await feed.start(std::chrono::seconds(0));
+            asio::steady_timer timer(io);
+            const int64_t began = wall_ms();
+            int64_t last = -1;
+            bool trusted = false;
+            while (!stopping) {
+                // 150 ms after each second; the second itself is priced with what had arrived by then.
+                const int64_t now = wall_ms();
+                timer.expires_after(std::chrono::milliseconds(1000 - now % 1000 + 150));
+                co_await timer.async_wait(asio::use_awaitable);
+                const int64_t second = wall_ms() / 1000 * 1000;
+                if (second == last) continue;
+                last = second;
+                if (o.seconds > 0 && second - began >= o.seconds * 1000) break;
+                if (feed.state().all_trusted() != trusted) {
+                    trusted = !trusted;
+                    log_line(trusted ? "every wanted book trusted" : "not every wanted book is trusted");
+                }
+                const Snapshot s = engine.step(second, feed.state().market(), feed.state().books());
+                const int64_t ns = wall_ms() * 1'000'000;
+                if (tape) {
+                    tape->write(ns, tape_line(s, ns));
+                    tape->tick(ns);
+                } else {
+                    std::cout << tape_line(s, ns) << '\n' << std::flush;
+                }
+                if (second % 60'000 == 0) log_line(Engine::summary(s));
+                if (second % 3'600'000 == 0) log_line(Engine::feed_health(feed));
+            }
+            log_line(Engine::feed_health(feed));
+            feed.stop();
+            while (!feed.stopped()) co_await sleep_for(std::chrono::milliseconds(20));
+        },
+        [](std::exception_ptr e) {
+            if (e) std::rethrow_exception(e);
+        });
+    io.run();
+    if (tape) tape->finish();
+    log_line("stopped");
+    return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -205,14 +287,14 @@ int main(int argc, char** argv) {
     try {
         o = parse(argc, argv);
     } catch (const std::exception& e) {
-        std::cerr << e.what() << "\nusage: kalshi_engine [--replay TIME] [--seconds N] [--print] [--data DIR] [--params FILE] "
-                     "[--params-log FILE] [--tape DIR]\n";
+        std::cerr << e.what() << "\nusage: kalshi_engine --feed kalshi --key-dir DIR [--venue prod|demo] | --feed recorder | "
+                     "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n";
         return 2;
     }
     std::signal(SIGINT, [](int) { stopping = true; });
     std::signal(SIGTERM, [](int) { stopping = true; });
     try {
-        return o.replay_ms >= 0 ? replay(o) : live(o);
+        return o.replay_ms >= 0 ? replay(o) : o.feed == "kalshi" ? live_feed(o) : live_recorder(o);
     } catch (const std::exception& e) {
         log_line(std::string("stopping: ") + e.what());
         return 1;

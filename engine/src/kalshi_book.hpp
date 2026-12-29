@@ -29,8 +29,18 @@ struct MarketInfo {
     int64_t open_ms = 0, close_ms = 0;
 };
 
+// A whole book: price -> size, bids to buy YES and bids to buy NO.
+struct Depth {
+    std::map<int64_t, int64_t> yes, no;
+    bool operator==(const Depth&) const = default;
+};
+
+// Kalshi's REST copy of a book (GET /markets/{ticker}/orderbook): {"orderbook_fp":{"yes_dollars":[["0.0100","12.00"],
+// ...],"no_dollars":[...]}}. nullopt if it isn't that.
+std::optional<Depth> parse_rest_book(std::string_view body);
+
 // Best YES bid and ask. -1 where that side is empty. The YES ask is 1 minus the best NO bid.
-struct Quote {
+struct BookQuote {
     int64_t bid_e4 = -1, ask_e4 = -1;
     int64_t bid_size_e2 = 0, ask_size_e2 = 0;
 };
@@ -48,10 +58,16 @@ public:
     const MarketInfo* market(const std::string& ticker) const;
 
     // The best YES bid and ask; nullopt when the book isn't trusted (see above).
-    std::optional<Quote> quote(const std::string& ticker) const;
+    std::optional<BookQuote> quote(const std::string& ticker) const;
+    // The whole book, and the size at one price on one side (0 if none); nullopt when it isn't trusted.
+    std::optional<Depth> depth(const std::string& ticker) const;
+    std::optional<int64_t> level(const std::string& ticker, bool yes, int64_t price_e4) const;
 
     // Messages were lost: every book is untrusted until its next snapshot.
     void lost();
+    // Forgets the markets that closed before `closed_before_ms`, and their books (a process running for weeks would
+    // otherwise keep every market it ever saw).
+    void forget(int64_t closed_before_ms);
 
     int64_t last_recv_ns() const { return last_ns_; }   // the newest book message, any market
     uint64_t gaps() const { return gaps_; }              // losses and inconsistent changes that cost trust

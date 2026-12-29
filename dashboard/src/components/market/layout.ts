@@ -30,6 +30,8 @@ export type Layout = {
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 export const chartHeight = (width: number) => Math.round(clamp(width * 0.46, 300, 440));
+// The "Next hour" view is taller, so its finer price scale has room.
+export const zoomHeight = (width: number) => Math.round(clamp(width * 0.56, 340, 560));
 
 // The next settlement after `now` (top of the next hour) when no forecast says otherwise.
 export const nextHour = (now: number) => Math.floor(now / HOUR) * HOUR + HOUR;
@@ -41,6 +43,7 @@ export function chartLayout(o: {
   hours: number;
   settlesAt: number;
   values: number[]; // every price that must fit: the visible line, the forecast, the level range
+  zoom?: boolean; // the "Next hour" view: the forecast takes most of the width and the price scale is finer
 }): Layout {
   const { width, height, now } = o;
   const left = width < 480 ? 56 : 68;
@@ -48,7 +51,7 @@ export function chartLayout(o: {
   const dotsW = clamp(width * 0.15, 64, 150);
   const settleX = right - dotsW;
   // phones give the forecast a bigger share, so its label and shape stay readable
-  const fanW = clamp((settleX - left) * (width < 560 ? 0.36 : 0.24), 56, 280);
+  const fanW = o.zoom ? Math.max(56, (settleX - left) * (width < 560 ? 0.62 : 0.66)) : clamp((settleX - left) * (width < 560 ? 0.36 : 0.24), 56, 280);
   const nowX = settleX - fanW;
   const from = now - o.hours * HOUR;
   const settlesAt = o.settlesAt > now ? o.settlesAt : nextHour(now);
@@ -58,15 +61,30 @@ export function chartLayout(o: {
   const hi = vals.length ? Math.max(...vals) : 1;
   const pad = (hi - lo) * 0.06 || 50;
   const top = MARGIN.top, bottom = height - MARGIN.bottom;
-  const y = scaleLinear().domain([lo - pad, hi + pad]).range([bottom, top]).nice(5);
+  // zoomed, a gridline about every 56px instead of five in all
+  const count = o.zoom ? Math.round(clamp((bottom - top) / 56, 5, 9)) : 5;
+  const y = scaleLinear().domain([lo - pad, hi + pad]).range([bottom, top]).nice(count);
 
   return {
     width, height, left, nowX, settleX, right, top, bottom, from, now, settlesAt,
     past: scaleTime().domain([from, now]).range([left, nowX]),
     future: scaleTime().domain([now, settlesAt]).range([nowX, settleX]),
     y,
-    yTicks: y.ticks(height < 340 ? 4 : 5),
+    yTicks: y.ticks(o.zoom ? count : height < 340 ? 4 : 5),
   };
+}
+
+const MINUTE = 60_000;
+
+// Clock times on round minutes from `from` to `to`, every 5, 10, 15 or 30
+// minutes: the first step that leaves at least `gap` pixels between labels at
+// `perMinute` pixels a minute. None if even 30 minutes is too tight.
+export function minuteTicks(from: number, to: number, perMinute: number, gap = 56): number[] {
+  const step = [5, 10, 15, 30].find((m) => m * perMinute >= gap);
+  if (!step) return [];
+  const ticks: number[] = [];
+  for (let t = Math.ceil(from / (step * MINUTE)) * step * MINUTE; t <= to; t += step * MINUTE) ticks.push(t);
+  return ticks;
 }
 
 export type Dot = { x: number; y: number; value: number; index: number };

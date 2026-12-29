@@ -13,14 +13,25 @@
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 
-// Where to send requests. Only Kalshi's demo exchange is defined: the engine cannot reach real money until someone
-// deliberately adds that address (Plan Phase 4). Kalshi answers reads (GET) only on a separate host and refuses them
-// on the trading host with HTTP 410 read_endpoint_moved (seen December 29, 2026).
-struct Venue {
+// Where to send requests. Kalshi answers reads (GET) only on a separate host and refuses them on the trading host
+// with HTTP 410 read_endpoint_moved (seen December 29, 2026).
+//
+// Only the demo exchange can take orders. The real exchange is here for market data alone: its venue is read-only,
+// Rest refuses anything but GET on it (before sending), and it names no trading host. The engine cannot reach real
+// money until someone deliberately adds that address (Plan Phase 4).
+struct KalshiVenue {
     std::string name, rest_host, ws_host, read_host, prefix = "/trade-api/v2", ws_path = "/trade-api/ws/v2";
+    bool read_only = false;
 };
-inline Venue demo_venue() {
+inline KalshiVenue demo_venue() {
     return {"demo", "external-api.demo.kalshi.co", "external-api-ws.demo.kalshi.co", "external-api-read.demo.kalshi.co"};
+}
+// Kalshi's real exchange, for its market data (the same hosts as the recorder's): books, the relayed index, the
+// market list. No orders.
+inline KalshiVenue prod_data_venue() {
+    KalshiVenue v{"production market data", "external-api-read.kalshi.com", "external-api-ws.kalshi.com", "external-api-read.kalshi.com"};
+    v.read_only = true;
+    return v;
 }
 
 struct HttpReply {
@@ -35,11 +46,12 @@ struct HttpReply {
 // no reply, the caller must look the order up (TRADING-MECHANISM Section 6).
 class Rest {
 public:
-    Rest(asio::ssl::context& tls, Venue v, const Signer* signer, std::chrono::milliseconds timeout = std::chrono::seconds(10));
+    Rest(asio::ssl::context& tls, KalshiVenue v, const Signer* signer, std::chrono::milliseconds timeout = std::chrono::seconds(10));
     ~Rest();
-    // `path` follows the prefix and may have a query string, e.g. "/portfolio/orders?status=resting".
+    // `path` follows the prefix and may have a query string, e.g. "/portfolio/orders?status=resting". On a
+    // read-only venue anything but GET throws, and nothing is sent.
     asio::awaitable<HttpReply> call(beast::http::verb method, std::string path, std::string body = "");
-    const Venue& venue() const { return v_; }
+    const KalshiVenue& venue() const { return v_; }
     // How long a connection or a reply may take before the request counts as unanswered.
     void set_timeout(std::chrono::milliseconds t) { timeout_ = t; }
     std::chrono::milliseconds timeout() const { return timeout_; }
@@ -52,7 +64,7 @@ private:
     asio::awaitable<std::unique_ptr<Conn>> open(const std::string& host);
 
     asio::ssl::context& tls_;
-    Venue v_;
+    KalshiVenue v_;
     const Signer* signer_;
     std::chrono::milliseconds timeout_;
     std::map<std::string, std::vector<std::unique_ptr<Conn>>> idle_;  // by host

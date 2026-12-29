@@ -6,6 +6,7 @@
 #include "account.hpp"
 #include "kalshi_json.hpp"
 #include "ledger.hpp"
+#include "market_feed.hpp"
 #include "money.hpp"
 #include "rest.hpp"
 #include "risk.hpp"
@@ -42,7 +43,9 @@ static const char* usage =
     "  demo-tests                      post-only rejection, expiry, an unanswered order, a duplicate, a dropped\n"
     "                                  connection, cancels racing fills (1c each) and the rate limit, end to end\n"
     "  pause-test                      cancel-on-pause at the demo's daily pause (07:45-08:00 New York time); start it\n"
-    "                                  within 3 hours before, and keep the computer awake for about 20 minutes after\n";
+    "                                  within 3 hours before, and keep the computer awake for about 20 minutes after\n"
+    "  book-test                       the engine's own book feed: markets added, the relayed index, books against\n"
+    "                                  REST, our 1c bid seen on it, a lost message and a dropped connection repaired\n";
 
 static constexpr int64_t kxbtcd_shard = 2;
 
@@ -1205,7 +1208,7 @@ static asio::awaitable<int> demo_tests(App& a) {
     }
 
     std::printf("\nNot in this run: restart with open orders (feed-test step 6), cancel-on-pause (pause-test, at the demo's\n"
-                "daily pause), and sequence gaps (tested offline; live once the engine has its own book feed).\n");
+                "daily pause), and sequence gaps (book-test).\n");
     acc.stop();
     co_await wait_stopped(acc);
     co_return run.report();
@@ -1333,6 +1336,210 @@ static asio::awaitable<int> pause_test(App& a) {
     co_return run.report();
 }
 
+// The engine's own book feed (market_feed.hpp), end to end on the demo exchange. Play money: 1c bids that rest on a
+// strike far from the money and are canceled.
+static asio::awaitable<int> book_test(App& a) {
+    Run run;
+    auto picks = co_await pick(a);
+    if (!picks) co_return 1;
+    const auto spot = safe_spot(*picks);
+    if (!spot) {
+        std::printf("The demo book is too thin right now (no strike with a YES bid of 2c or more); try again in a few minutes.\n");
+        co_return 1;
+    }
+    const Quote q = spot->q;
+    const bool yes = spot->side == Buy::Yes;
+    std::printf("  Orders that should rest: 1c %s bids on %s.\n", spot->side_name(), q.ticker.c_str());
+
+    Account acc(a.io, a.tls, a.rest, a.signer, a.ledger, kxbtcd_shard);
+    acc.log = run.logger("[account]");
+    MarketFeed feed(a.io, a.tls, a.rest, a.signer, std::chrono::hours(3));
+    feed.log = run.logger("[feed]");
+    bool everything = false;   // step 1 follows about half the markets, step 2 the rest
+    feed.want = [&](const MarketInfo& m) { return everything || std::hash<std::string>{}(m.ticker) % 2 == 0; };
+    auto finish = [&]() -> asio::awaitable<int> {
+        feed.stop();
+        acc.stop();
+        for (int k = 0; k < 200 && !feed.stopped(); ++k) co_await sleep_for(50ms);
+        co_await wait_stopped(acc);
+        co_return run.report();
+    };
+    auto rest_one = [&](const char* why) -> asio::awaitable<std::string> {
+        auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
+        Intent i = intent_for(q, spot->side, 1, true, 5, why);
+        Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+        if (!v.ok) {
+            std::printf("   risk check refused: %s\n", v.why.c_str());
+            co_return "";
+        }
+        co_await send_order(a, i);
+        co_return i.client_id;
+    };
+    // The size at 1c on our side of the book, as the feed has it; -1 while the book isn't trusted.
+    auto ours = [&] { return feed.state().books().level(q.ticker, yes, 100).value_or(-1); };
+    auto wait_until = [&](std::function<bool()> ok, std::chrono::milliseconds w) -> asio::awaitable<bool> {
+        const int64_t deadline = wall_ns() + std::chrono::duration_cast<std::chrono::nanoseconds>(w).count();
+        while (!ok() && wall_ns() < deadline) co_await sleep_for(5ms);
+        co_return ok();
+    };
+    auto counts = [&] {
+        return std::to_string(feed.state().trusted()) + " of " + std::to_string(feed.state().wanted().size()) + " books trusted";
+    };
+
+    // 1. The account (to place and cancel the test's orders), then the feed with about half the markets.
+    std::printf("\n1. Start: the account, then the feed with about half the markets\n");
+    const bool ready = co_await acc.start(true);
+    if (!ready) {
+        run.step("1. start", false, "the account is not ready");
+        for (auto& p : acc.problems()) std::printf("   problem: %s\n", p.c_str());
+        co_return co_await finish();
+    }
+    const int64_t t1 = wall_ns();
+    const bool first = co_await feed.start(15s);
+    run.step("1. start", first, counts() + " after " + ms(wall_ns() - t1) + (feed.state().wanted().empty() ? " (no markets listed)" : ""));
+    if (!first) co_return co_await finish();
+
+    // 2. The rest of the markets join the subscription: their snapshots arrive, and the acknowledgment's sequence
+    // number isn't taken for lost messages.
+    std::printf("\n2. The other markets added\n");
+    {
+        const size_t before = feed.state().wanted().size();
+        everything = true;
+        const int64_t t = wall_ns();
+        const bool listed = co_await feed.refresh_markets();
+        const bool all = listed && co_await feed.wait_trusted(10s);
+        const size_t added = feed.state().wanted().size() - before;
+        run.step("2. markets added", all && added > 0 && feed.state().gaps() == 0,
+                 std::to_string(added) + " added; " + counts() + " after " + ms(wall_ns() - t) + "; " + std::to_string(feed.state().gaps()) +
+                     " gaps");
+    }
+
+    // 3. The settlement index Kalshi relays (the engine's center), if the demo exchange relays it.
+    std::printf("\n3. The relayed index\n");
+    {
+        const int64_t t = wall_ns();
+        co_await wait_until([&] { return feed.state().last_index_ns() > 0; }, 5s);
+        auto c = feed.state().market().center(wall_ns(), 5'000'000'000);
+        if (!c) run.skip("3. relayed index", "no index value from the demo exchange in " + ms(wall_ns() - t));
+        else {
+            char b[64];
+            std::snprintf(b, sizeof b, "center $%.2f, %s old", *c, ms(wall_ns() - feed.state().last_index_ns()).c_str());
+            run.step("3. relayed index", true, b);
+        }
+    }
+
+    // 4. Books against Kalshi's REST copies: up to 25, those with orders first.
+    std::printf("\n4. Books against Kalshi's REST copies\n");
+    {
+        std::vector<std::string> busy, empty;
+        for (auto& t : feed.state().wanted()) {
+            auto d = feed.state().books().depth(t);
+            (d && (d->yes.size() + d->no.size()) ? busy : empty).push_back(t);
+        }
+        busy.insert(busy.end(), empty.begin(), empty.end());
+        if (busy.size() > 25) busy.resize(25);
+        int matched = 0, levels = 0;
+        std::string misses;
+        for (auto& t : busy) {
+            auto c = co_await feed.check_book(t);
+            matched += c.matched;
+            if (auto d = feed.state().books().depth(t)) levels += int(d->yes.size() + d->no.size());
+            if (!c.matched) misses += (misses.empty() ? "" : "; ") + t + ": " + c.detail;
+            co_await sleep_for(100ms);
+        }
+        run.step("4. books match REST", !busy.empty() && matched == int(busy.size()),
+                 std::to_string(matched) + " of " + std::to_string(busy.size()) + " matched (" + std::to_string(levels) + " price levels)" +
+                     (misses.empty() ? "" : "; " + misses));
+    }
+
+    // 5. Our own 1c bid shows on the feed's book, and its cancel takes it off.
+    std::printf("\n5. A 1c %s bid on %s, seen on the feed\n", spot->side_name(), q.ticker.c_str());
+    {
+        const char* s5 = "5. our order on the feed";
+        const int64_t before = ours();
+        const int64_t sent = wall_ns();
+        const std::string cid = before < 0 ? "" : co_await rest_one("book-test: seen on the feed");
+        const Order* o = cid.empty() ? nullptr : a.ledger.orders().find(cid);
+        if (before < 0) run.step(s5, false, "the book is not trusted");
+        else if (!o) run.skip(s5, "the order was not sent");
+        else {
+            const bool shown = co_await wait_until([&] { return ours() >= before + 100; }, 5s);
+            const int64_t shown_ns = wall_ns() - sent;
+            const int64_t with = ours();
+            const int64_t cancel_sent = wall_ns();
+            co_await cancel_ours(a, run, cid);
+            const bool gone = shown && co_await wait_until([&] { return ours() >= 0 && ours() <= with - 100; }, 5s);
+            if (o->filled_e2 > 0) run.skip(s5, "the order filled (a demo bot sold into it)");
+            else
+                run.step(s5, shown && gone,
+                         std::string(shown ? "on the book " + ms(shown_ns) + " after sending" : "not on the book within 5 s") +
+                             (gone ? ", off it " + ms(wall_ns() - cancel_sent) + " after the cancel" : shown ? ", but still there after the cancel" : ""));
+        }
+    }
+
+    // 6. A lost message: one book message is dropped on purpose, and our order's next change shows the jump. Every
+    // book is untrusted, fresh snapshots are asked for, and the books are whole again.
+    std::printf("\n6. A lost message\n");
+    {
+        const char* s6 = "6. lost message repaired";
+        const uint64_t gaps = feed.state().gaps(), requests = feed.state().snapshot_requests();
+        feed.lose_next_book_message();
+        const std::string cid = co_await rest_one("book-test: a lost message");
+        bool seen = co_await wait_until([&] { return feed.state().gaps() > gaps; }, 2s);
+        if (!cid.empty()) co_await cancel_ours(a, run, cid);
+        if (!seen) seen = co_await wait_until([&] { return feed.state().gaps() > gaps; }, 5s);
+        const int64_t t = wall_ns();
+        const bool whole = seen && co_await feed.wait_trusted(10s);
+        auto check = whole ? co_await feed.check_book(q.ticker) : MarketFeed::BookCheck{};
+        if (cid.empty()) run.skip(s6, "the order was not sent");
+        else
+            run.step(s6, seen && whole && check.matched && feed.state().snapshot_requests() > requests,
+                     std::string(seen ? "gap seen" : "no gap seen") + "; " + std::to_string(feed.state().snapshot_requests() - requests) +
+                         " snapshot request(s); " + (whole ? "all trusted again after " + ms(wall_ns() - t) : counts()) +
+                         (whole ? std::string("; ") + q.ticker + (check.matched ? " matches REST" : " differs from REST: " + check.detail) : ""));
+    }
+
+    // 7. A dropped connection: the feed reconnects, subscribes again and every book is whole.
+    std::printf("\n7. A dropped connection\n");
+    {
+        const int conns = feed.socket().connections();
+        const int64_t t = wall_ns();
+        feed.drop_connection("book-test");
+        const bool back = co_await wait_until([&] { return feed.socket().connections() > conns && feed.state().all_trusted(); }, 20s);
+        run.step("7. reconnect", back, back ? "all " + std::to_string(feed.state().trusted()) + " books trusted again after " + ms(wall_ns() - t)
+                                            : counts() + " after 20 s");
+    }
+
+    // 8. At the end: a few books against REST again, no errors from Kalshi, the one gap of step 6, and the account
+    // still agrees with Kalshi with nothing left resting.
+    std::printf("\n8. Final check\n");
+    {
+        int matched = 0, tried = 0;
+        for (auto& t : feed.state().wanted()) {
+            if (tried == 5) break;
+            auto d = feed.state().books().depth(t);
+            if (!d || d->yes.size() + d->no.size() == 0) continue;
+            ++tried;
+            matched += (co_await feed.check_book(t)).matched;
+            co_await sleep_for(100ms);
+        }
+        bool same = false;
+        for (int k = 0; k < 3 && !(same && acc.ready()); ++k) {
+            if (k) co_await sleep_for(2s);
+            const int before = acc.checks();
+            same = co_await acc.check() && acc.checks() > before;
+        }
+        auto left = co_await resting_at_kalshi(a.rest);
+        const auto& s = feed.state();
+        run.step("8. final check", matched == tried && s.errors() == 0 && s.gaps() == 1 && same && acc.ready() && left.empty(),
+                 std::to_string(matched) + " of " + std::to_string(tried) + " books match REST; " + std::to_string(s.errors()) + " errors, " +
+                     std::to_string(s.gaps()) + " gap(s), " + std::to_string(s.index_gaps()) + " index gap(s), " +
+                     std::to_string(s.snapshot_requests()) + " snapshot requests, " + std::to_string(s.messages()) + " messages; account " +
+                     (same && acc.ready() ? "agrees" : "differs") + "; " + std::to_string(left.size()) + " order(s) resting at Kalshi");
+    }
+    co_return co_await finish();
+}
+
 static asio::awaitable<int> run(App& a, std::vector<std::string> v) {
     std::string c = v[0];
     std::vector<std::string> args(v.begin() + 1, v.end());
@@ -1350,6 +1557,7 @@ static asio::awaitable<int> run(App& a, std::vector<std::string> v) {
     if (c == "group-test" && args.empty()) co_return co_await group_test(a);
     if (c == "demo-tests" && args.empty()) co_return co_await demo_tests(a);
     if (c == "pause-test" && args.empty()) co_return co_await pause_test(a);
+    if (c == "book-test" && args.empty()) co_return co_await book_test(a);
     std::fputs(usage, stderr);
     co_return 2;
 }

@@ -102,6 +102,36 @@ describe("MarketSection", () => {
     expect(markers(container).length).toBeLessThanOrEqual(before);
   });
 
+  it("zooms in on the next hour: half an hour of history, a finer scale, minute ticks and finer numbers", () => {
+    const { container } = show("normal");
+    const priceTicks = () =>
+      [...container.querySelectorAll('svg text[dominant-baseline="middle"]')].map((t) => Number(t.textContent!.replace(/[$,]/g, "")));
+    const before = priceTicks();
+    fireEvent.click(screen.getByRole("button", { name: "Next hour" }));
+    expect(screen.getByRole("button", { name: "Next hour" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Past 30 min")).toBeTruthy();
+    const after = priceTicks();
+    expect(after[1]! - after[0]!).toBeLessThan(before[1]! - before[0]!);
+    expect(outcomes(container)).toHaveLength(50);
+    expect(container.querySelectorAll('[data-layer="fan"] path')).toHaveLength(2);
+    expect([...container.querySelectorAll("svg text")].some((t) => /^\d{1,2}:\d{2}$/.test(t.textContent!))).toBe(true);
+    const table = within(container.querySelector("details")!);
+    expect(table.getByText("Forecast ranges by time (ET)")).toBeTruthy();
+    expect(table.getByText("Price every 5 minutes")).toBeTruthy();
+
+    // the slider's far ends sit off the zoomed scale, so the level is marked at the edge
+    const slider = screen.getByRole("slider", { name: "Pick a price level" }) as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: slider.max } });
+    expect(container.querySelector('[data-layer="level"]')).toBeNull();
+    expect(container.querySelector('[data-layer="level-off"]')!.textContent).toMatch(/^\u2191 \$[\d,]+ · less than 1% above$/);
+    fireEvent.change(slider, { target: { value: slider.min } });
+    expect(container.querySelector('[data-layer="level-off"]')!.textContent).toMatch(/^\u2193 \$[\d,]+ · more than 99% above$/);
+
+    fireEvent.click(screen.getByRole("button", { name: "12 hours" }));
+    expect(priceTicks()).toEqual(before);
+    expect(within(container.querySelector("details")!).queryByText("Forecast ranges by time (ET)")).toBeNull();
+  });
+
   it("reads the chart with the arrow keys", () => {
     const { container } = show("normal");
     const pad = container.querySelector<SVGRectElement>('rect[tabindex="0"]')!;

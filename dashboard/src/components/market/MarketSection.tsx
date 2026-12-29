@@ -8,13 +8,22 @@ import { ChartFrame } from "../shared/ChartFrame.tsx";
 import { Panel } from "../shared/Panel.tsx";
 import { Segmented } from "../shared/Segmented.tsx";
 import { ChartTable } from "./ChartTable.tsx";
-import { chartHeight } from "./layout.ts";
+import { chartHeight, zoomHeight } from "./layout.ts";
 import { defaultLevel, sliderRange } from "./level.ts";
 import { LevelSlider } from "./LevelSlider.tsx";
 import { PriceChart, type ForecastMode } from "./PriceChart.tsx";
 import styles from "./MarketSection.module.css";
 
-const RANGES = [3, 12, 24] as const;
+// "Next hour" zooms in: half an hour of history, the forecast across most of
+// the width, and a finer price scale. The others show hours of history.
+type View = "next" | 3 | 12 | 24;
+const VIEWS: readonly { value: View; label: string }[] = [
+  { value: "next", label: "Next hour" },
+  { value: 3, label: "3 hours" },
+  { value: 12, label: "12 hours" },
+  { value: 24, label: "24 hours" },
+];
+const HOUR = 3_600_000;
 
 function words(status: Status, f: Live["forecast"], now: number) {
   const age = f ? ago(now - Date.parse(f.generatedAt)) : "";
@@ -29,7 +38,9 @@ function words(status: Status, f: Live["forecast"], now: number) {
 }
 
 export function MarketSection({ live, now, status }: { live?: Live; now: number; status: Status }) {
-  const [hours, setHours] = useState<(typeof RANGES)[number]>(12);
+  const [view, setView] = useState<View>(12);
+  const zoom = view === "next";
+  const hours = zoom ? 0.5 : view;
   const [picked, setPicked] = useState<number | null>(null);
   const f = live?.forecast;
   const q = f?.quantiles ?? null;
@@ -45,7 +56,7 @@ export function MarketSection({ live, now, status }: { live?: Live; now: number;
   return (
     <Panel className={styles.panel}>
       <div className={styles.controls}>
-        <Segmented label="History shown" options={RANGES.map((h) => ({ value: h, label: `${h} hours` }))} value={hours} onChange={setHours} />
+        <Segmented label="Chart view" options={VIEWS} value={view} onChange={setView} />
         <p className={styles.caption} data-status={status}>{caption}</p>
       </div>
 
@@ -57,13 +68,14 @@ export function MarketSection({ live, now, status }: { live?: Live; now: number;
         <li><svg width="28" height="14" aria-hidden="true"><path d="M7 1.5l5.5 10h-11z" className={styles.keyWon} /><path d="M21 12.5l5.5-10h-11z" className={styles.keyLost} /></svg>Bet above / below: filled won, hollow lost</li>
       </ul>
 
-      <ChartFrame height={chartHeight}>
+      <ChartFrame height={zoom ? zoomHeight : chartHeight}>
         {({ width, height }) => (
           <PriceChart
             width={width}
             height={height}
             now={now}
             hours={hours}
+            zoom={zoom}
             series={series}
             forecast={f}
             mode={mode}
@@ -92,7 +104,7 @@ export function MarketSection({ live, now, status }: { live?: Live; now: number;
         <p className={styles.chance}>{note || "No forecast to read right now."}</p>
       )}
 
-      <ChartTable series={series} from={now - hours * 3_600_000} now={now} forecast={mode === "hidden" ? undefined : f} signals={signals} />
+      <ChartTable series={series} from={now - hours * HOUR} now={now} forecast={mode === "hidden" ? undefined : f} signals={signals} zoom={zoom} />
     </Panel>
   );
 }

@@ -40,20 +40,25 @@ add_library(model_inputs STATIC ${PUBLISHER_SRC}/tail.cpp ${PUBLISHER_SRC}/marke
 target_include_directories(model_inputs PUBLIC ${PUBLISHER_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/../pricing_core/include)
 target_link_libraries(model_inputs PUBLIC ${SIMDJSON_LIB} ${ZSTD_LIB})
 
-# Fair value for every strike, Kalshi's books, and the model tape.
+# Fair value for every strike, Kalshi's books (from the recorder's files or the engine's own feed), and the model tape.
 add_library(engine_pricing STATIC src/kalshi_book.cpp src/pricer.cpp src/tape.cpp src/params_log.cpp src/feeds.cpp
-            src/maker.cpp src/shadow.cpp)
+            src/maker.cpp src/shadow.cpp src/market_feed_state.cpp)
 target_include_directories(engine_pricing PUBLIC src)
 target_link_libraries(engine_pricing PUBLIC engine_core model_inputs)
 
+# The engine's own WebSocket feed of Kalshi's books and the relayed index.
+add_library(engine_live STATIC src/market_feed.cpp)
+target_include_directories(engine_live PUBLIC src)
+target_link_libraries(engine_live PUBLIC engine_net engine_pricing)
+
 add_executable(kalshi_engine src/engine_main.cpp)
-target_link_libraries(kalshi_engine PRIVATE engine_pricing)
+target_link_libraries(kalshi_engine PRIVATE engine_pricing engine_live)
 
 add_executable(kalshi_shadow src/shadow_main.cpp)
 target_link_libraries(kalshi_shadow PRIVATE engine_pricing)
 
 add_executable(kalshi_demo src/kalshi_demo.cpp)
-target_link_libraries(kalshi_demo PRIVATE engine_core engine_net)
+target_link_libraries(kalshi_demo PRIVATE engine_core engine_net engine_pricing engine_live)
 get_filename_component(ENGINE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data/engine" ABSOLUTE)   # git-ignored
 target_compile_definitions(kalshi_demo PRIVATE ENGINE_DATA_DIR="${ENGINE_DATA_DIR}")
 
@@ -69,8 +74,12 @@ target_link_libraries(pricing_tests PRIVATE engine_pricing)
 add_executable(shadow_tests tests/test_shadow.cpp)
 target_link_libraries(shadow_tests PRIVATE engine_pricing)
 
+add_executable(market_feed_tests tests/test_market_feed.cpp)
+target_link_libraries(market_feed_tests PRIVATE engine_pricing)
+
 enable_testing()
 add_test(NAME engine_tests COMMAND engine_tests ${CMAKE_CURRENT_SOURCE_DIR}/../research/calendar/releases.csv)
 add_test(NAME account_tests COMMAND account_tests)
 add_test(NAME pricing_tests COMMAND pricing_tests)
 add_test(NAME shadow_tests COMMAND shadow_tests)
+add_test(NAME market_feed_tests COMMAND market_feed_tests)

@@ -111,7 +111,7 @@ It explains the expected problems itself (release hours, Kalshi's Thursday maint
 | `src/lib/` | Status rules (`status.ts`), formatting (`format.ts`), reading a chance off the 50 outcomes (`probability.ts`), price series (`series.ts`), the theme switch (`theme.ts`), the page clock. |
 | `src/index.css` | Both themes. Components use only its role colors (`--accent-text`, `--chart-price`, ...), so a theme is changed in one place. |
 | `src/components/background/` | The liquid-metal WebGL background. Its look is set by the constants at the top of `shader.ts`. |
-| `src/components/market/` | The price chart. `layout.ts` sets the shared scales; `PriceChart.tsx` stacks the layers (fan, dots, level line, price, signals); `level.ts` sets the slider's range; `describe.ts` words each signal. |
+| `src/components/market/` | The price chart. `layout.ts` sets the shared scales; `PriceChart.tsx` stacks the layers (fan, dots, level line, price, signals); `level.ts` sets the slider's range; `describe.ts` words each signal. The "Next hour" view zooms in: 30 minutes of history, the forecast across most of the width, a taller chart with a finer price scale fitted to the forecast (a level beyond it is marked at the edge), and its numbers every 5 and 10 minutes. |
 | `src/components/calibration/` | "Are the probabilities honest?": the calibration chart (`CalibrationChart.tsx`) and how often the fan's ranges held. |
 | `src/components/signals/` | The signal log: a table on wide screens, cards on phones. |
 | `src/components/portfolio/` | The record. `pnl.ts` builds the running total and finds the largest fall to shade; `PnlChart.tsx` draws it; `StatRow.tsx` shows the report's four numbers. |

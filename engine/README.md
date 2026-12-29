@@ -1,8 +1,8 @@
 # Order engine
 
-Will place and track orders on Kalshi, first on the demo exchange and later with real money. Only the demo exchange's address is in the code, so nothing here can trade real money.
+Will place and track orders on Kalshi, first on the demo exchange and later with real money. Only the demo exchange can take orders: the real exchange's address is in the code for market data alone, and `rest` refuses anything but GET there, so nothing here can trade real money.
 
-It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part holds no key and sends no orders.
+It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part reads market data and sends no orders.
 
 ## Build and test
 
@@ -14,6 +14,7 @@ cmake -S . -B build && cmake --build build
 ./build/pricing_tests
 ./build/shadow_tests
 ./build/account_tests
+./build/market_feed_tests
 cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 ```
 
@@ -30,11 +31,13 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `ledger` | Writes every step to a journal on disk before acting on it, and rebuilds the orders from it after a restart. A line cut short by a crash is skipped; it was never acted on. |
 | `account_state` | Applies the private WebSocket channels (`fill`, `user_orders`, `market_positions`, `order_group_updates`) to the journal, a table of positions and the engine's order groups, and compares the journal with Kalshi's records: positions per market, and fills that add up to what each order reports. Notes orders and fills that aren't the engine's, and keeps every order group trigger. No network, so it is tested offline. |
 | `signer` | Signs each request with the API key (Ed25519 or RSA), as the recorder does. Refuses a private key that other users on the computer can read. |
-| `rest` | HTTPS requests to Kalshi over kept-alive connections. Reads go to Kalshi's separate read host, everything else to the main one. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. |
+| `rest` | HTTPS requests to Kalshi over kept-alive connections. Reads go to Kalshi's separate read host, everything else to the main one. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. Two addresses: the demo exchange, and the real exchange's market data, which is read-only (anything but GET throws before sending). |
 | `sync` | Brings the journal up to date from Kalshi's REST records (orders, fills, positions, cash), cancels one order (naming its market, so Kalshi sends the cancel to the right exchange shard), makes, triggers, resets and deletes order groups (naming their shard), and the kill switch: Cancel All, trigger every order group, then check and cancel what's left. |
 | `ws` | One signed WebSocket connection to Kalshi that reconnects by itself (with growing pauses) and drops a connection that goes quiet for 30 seconds. |
 | `account` | The engine's live view of its account: the restart procedure (kill switch, delete old order groups, connect, subscribe, then rebuild from REST and compare with the journal), the same check after every reconnect and every minute, one order group per event with a limit of 1 contract (deleted once the event settles), the kill switch while running, and `ready()`, the gate for new orders. A triggered group or the kill switch halts the account until a person restarts the engine. |
 | `kalshi_book` | Rebuilds Kalshi's order book for each strike from the recorded snapshots and changes, and keeps the list of strikes for each hour. A book stops being trusted after a lost message or an impossible change, until the next snapshot. |
+| `market_feed_state` | The engine's own feed of Kalshi's books and the relayed index, without the network: subscribes to the wanted markets' books and to the index, adds new markets once Kalshi has acknowledged the subscription, counts sequence numbers on every message (acknowledgments take numbers too), and after a jump in the book subscription distrusts every book and asks for fresh snapshots (at most one request every 5 seconds). A book still untrusted 5 seconds after it was asked for is asked for again. Markets closed over an hour ago are forgotten, so a process running for weeks doesn't grow. Tested offline. |
+| `market_feed` | Runs `market_feed_state` on a WebSocket of its own: the market list from REST every minute and each second from 1 to 5 seconds after each hour (then at 10), since an hourly event's markets open on the hour (the new event was listed 3 seconds after on Dec 29) (KXBTCD markets settling within 2 hours), a reconnect after any error from Kalshi, and `check_book`, which compares one book with Kalshi's REST copy as the recorder does. Used by `kalshi_engine --feed kalshi`. |
 | `pricer` | Each second, p₁ for every strike of the event settling next: the chance the settlement average ends above it, from the model's forecast and the relayed index alone, never Kalshi's prices. Uses the same formula as the dashboard publisher (whose `tail`, `market` and `forecast` files it builds on). Says why it can't price (no index, a stale forecast, no strikes) and when it shouldn't trade (final minute, release hour). |
 | `tape` | Writes one line per second to the model tape: the inputs, their ages, the forecast used, and p₁ beside Kalshi's bid and ask for each strike that matters. Same file format as the recorder: one zstd file per UTC hour, `.part` while open. |
 | `params_log` | Reads `forecast_log.csv`, so a replay uses the forecast that was current at each moment. |
@@ -61,6 +64,7 @@ Taking orders are immediate-or-cancel. Resting orders are post-only, have an exp
 ./build/kalshi_demo group-test                               # order groups and the kill switch, end to end
 ./build/kalshi_demo demo-tests                               # the order mechanics tests (TRADING-MECHANISM Section 11)
 ./build/kalshi_demo pause-test                               # cancel-on-pause, at the demo's daily pause
+./build/kalshi_demo book-test                                # the engine's own book feed, end to end
 ```
 
 Every order passes the risk checks and is written to the journal before it is sent. A request that gets no reply is looked up, never resent.
@@ -89,27 +93,42 @@ Orders that should rest are 1¢ NO bids on a far strike, which nobody fills. On 
 
 The cancel race got no fills in 40 daytime tries; the bots only traded at night. `pause-test` checks cancel-on-pause at the demo's daily pause (07:45 to 08:00 New York time): start it within 3 hours before, and keep the computer awake.
 
+`book-test` runs the engine's own book feed (`market_feed`) beside the account:
+- the feed starts with about half the markets (all books trusted), then the rest are added;
+- the relayed index arrives;
+- 25 books are compared with Kalshi's REST copies;
+- a 1¢ bid of ours shows on the feed's book, and its cancel takes it off;
+- one book message is dropped on purpose: the feed must notice the jump, ask for fresh snapshots and match REST again;
+- the connection is dropped: every book must be trusted again;
+- a final check (books against REST, no errors, exactly one gap, the account agreeing with Kalshi, nothing resting).
+
+On Dec 29 (17:04 UTC, the 188 strikes of the 18:00 event) every step passed. All books were trusted 1.6 s after starting; the added markets took 0.9 s, and Kalshi's acknowledgment took a sequence number without counting as a gap. The index arrived (the demo relays it too) and 25 of 25 books matched REST. Our bid showed on the book 205 ms after sending (Kalshi's REST reply took 93 ms) and left it 91 ms after the cancel. The dropped message was noticed 1 ms later, at the next one, and every book was trusted again about 130 ms after the snapshot request. After the dropped connection, every book was trusted again in 1.1 s. Orders are 1¢ bids that rest and are canceled.
+
 Kalshi charges a direct member's fee rounded up to $0.0001 on each fill (`money::taker_fee_e4`), not to the cent. The risk limits use the cent-rounded fee (`taker_fee_cents`), which is never smaller.
 
 ## Pricing and the model tape
 
-`build/kalshi_engine` runs the pricing each second and writes the tape (plan Decisions 21 and 84). It reads the recorder's files and the model's `forecast.json`, as the dashboard publisher does.
+`build/kalshi_engine` runs the pricing each second and writes the tape (plan Decisions 21 and 84), from the model's `forecast.json` and Kalshi's books and relayed index. Live, it takes those from its own WebSocket (`market_feed`) as they arrive; replays read the recorder's files.
 
 ```bash
-./build/kalshi_engine                    # live: ~/engine/data/engine_tape/<date>/engine_tape_<hour>.jsonl.zst
+./build/kalshi_engine --feed kalshi --key-dir DIR    # live: ~/engine/data/engine_tape/<date>/engine_tape_<hour>.jsonl.zst
+./build/kalshi_engine --feed kalshi --key-dir ~/.kalshi-demo --venue demo --print --seconds 60   # on the demo exchange's data
+./build/kalshi_engine --feed recorder                # live from the recorder's files (up to about 5 seconds late)
 ./build/kalshi_engine --replay 2026-12-28T20:00:00Z --seconds 3600 \
     --data DIR --params-log forecast_log.csv --print     # a recorded hour, as fast as it can, tape on stdout
 ```
 
-Options: `--data` (the recorder's files, default `~/recorder/data/raw`), `--params` (default `~/paper/data/publisher/forecast.json`, reread when it changes), `--params-log` (for replays), `--tape` (default `~/engine/data`). A replay sees at each second only what had been received by then, so it gives the same tape the live engine would have written.
+Options: `--key-dir` (the key that signs the feed's connection; required, with no default, since `~/.kalshi` on a laptop may hold a key that can trade), `--venue` (`prod`, the default, or `demo`), `--data` (the recorder's files, default `~/recorder/data/raw`), `--params` (default `~/paper/data/publisher/forecast.json`, reread when it changes), `--params-log` (for replays), `--tape` (default `~/engine/data`).
+
+Each second is priced 150 ms after it, with everything received by then, so the index print stamped at that second is in; an input received in those 150 ms counts as 0 ms old. A replay sees at each second only what the recorder had received by then, so it nearly matches the live tape: the recorder and the engine have separate connections, and the replay leaves out what arrived in the 150 ms.
 
 The tape is about 0.5 MB per hour compressed (about 5 MB as text), around 12 strikes a second.
 
-On the server it runs as `kalshi-engine.service`, installed or updated with `deploy/deploy.sh <ip>` (it builds without sanitizers in `build-deploy`, runs the tests, and checks that the recorder and the publisher kept running). The tape goes to `~/engine/data/engine_tape`; the recorder's archive job copies finished hours to Azure, and its health check alerts if the engine stops or its tape goes stale. To see it: `journalctl -u kalshi-engine -n 5 -o cat` (one summary a minute).
+On the server it runs as `kalshi-engine.service` (`--feed kalshi`, signed with the recorder's read-only key), installed or updated with `deploy/deploy.sh <ip>` (it builds without sanitizers in `build-deploy`, runs the tests, checks that the feed had every book trusted, and checks that the recorder and the publisher kept running). The tape goes to `~/engine/data/engine_tape`; the recorder's archive job copies finished hours to Azure, and its health check alerts if the engine stops or its tape goes stale. To see it: `journalctl -u kalshi-engine -n 5 -o cat` (one summary a minute).
 
 Two things to know:
 
-- **Live inputs can be about 5 seconds late.** The recorder flushes its files every 5 seconds. The tape records each input's age. Live quoting will need the engine's own WebSocket connection, which comes with the private feeds.
+- **From the recorder's files, inputs can be about 5 seconds late.** The recorder flushes its files every 5 seconds: on Dec 29 the server's engine saw the index 4 seconds late every minute. Its own feed brings that to 0 (tested on the demo exchange's data). The tape records each input's age.
 - **The recorder's book files skip sequence numbers.** Kalshi numbers its acknowledgments in the same sequence as book messages, and the recorder writes those only to `recorder_events`. So when reading files, a jump in the numbers is not a lost message; the engine uses the recorder's own `gap` events instead.
 
 ## Shadow quoting (E9-M)
@@ -130,4 +149,4 @@ It is not pass or fail. It tests the code, bounds the fill rate, and shows wheth
 
 ## Still to build
 
-The engine's own book feed on the same WebSocket (so quotes aren't 5 seconds late), cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, a live crossing in the cancel race, and cancel-on-pause (`pause-test`).
+Cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, a live crossing in the cancel race, and cancel-on-pause (`pause-test`).

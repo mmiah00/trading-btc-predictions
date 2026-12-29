@@ -3,6 +3,7 @@
 #include "ledger.hpp"
 #include "money.hpp"
 #include "orders.hpp"
+#include "rest.hpp"
 #include "risk.hpp"
 #include "schedule.hpp"
 #include "signer.hpp"
@@ -332,6 +333,28 @@ int main(int argc, char** argv) {
         auto fs = parse_fills_list("{\"cursor\":\"c\",\"fills\":[{\"fill_id\":\"f1\",\"order_id\":\"o1\",\"ticker\":\"T\",\"count_fp\":\"1.00\","
                                    "\"yes_price_dollars\":\"0.1500\",\"fee_cost\":\"0.0100\",\"created_time\":\"2026-12-27T21:00:00Z\"}]}", &cur);
         CHECK(fs.size() == 1 && fs[0].trade_id == "f1" && fs[0].ticker == "T" && fs[0].fee_e4 == 100 && fs[0].ts_ms == 1798405200000); EQ(cur, std::string("c"));
+    });
+
+    test("rest: the real exchange is read-only, so anything but GET is refused before sending", [] {
+        CHECK(!demo_venue().read_only);
+        const KalshiVenue prod = prod_data_venue();
+        CHECK(prod.read_only && prod.rest_host == prod.read_host && prod.rest_host.find("read") != std::string::npos);
+        asio::io_context io;
+        asio::ssl::context tls(asio::ssl::context::tls_client);
+        Rest rest(tls, prod, nullptr);
+        std::vector<std::string> refused;
+        for (auto method : {beast::http::verb::post, beast::http::verb::delete_, beast::http::verb::put})
+            asio::co_spawn(io, rest.call(method, "/portfolio/orders", "{}"), [&](std::exception_ptr e, HttpReply) {
+                try {
+                    if (e) std::rethrow_exception(e);
+                } catch (const std::logic_error& x) {
+                    refused.push_back(x.what());
+                } catch (...) {
+                }
+            });
+        io.run();   // no network: each call throws before connecting
+        EQ(refused.size(), size_t(3));
+        CHECK(!refused.empty() && refused[0] == "POST /portfolio/orders refused: production market data is read-only");
     });
 
     std::printf("\n%d of %d checks failed\n", failures, checks);

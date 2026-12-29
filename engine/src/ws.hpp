@@ -16,7 +16,7 @@ public:
         std::function<void(int64_t recv_ns, std::string msg)> message;
         std::function<void(const std::string& why)> disconnected;
     };
-    KalshiSocket(asio::io_context& io, asio::ssl::context& tls, Venue v, const Signer* signer, Handlers h,
+    KalshiSocket(asio::io_context& io, asio::ssl::context& tls, KalshiVenue v, const Signer* signer, Handlers h,
                  std::chrono::seconds stall = std::chrono::seconds(30));
     KalshiSocket(const KalshiSocket&) = delete;
     KalshiSocket& operator=(const KalshiSocket&) = delete;
@@ -42,7 +42,7 @@ private:
 
     asio::io_context& io_;
     asio::ssl::context& tls_;
-    Venue v_;
+    KalshiVenue v_;
     const Signer* signer_;
     Handlers h_;
     std::chrono::seconds stall_;

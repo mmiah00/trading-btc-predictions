@@ -14,7 +14,7 @@ struct Rest::Conn {
     Conn(const asio::any_io_executor& ex, asio::ssl::context& tls) : s(ex, tls) {}
 };
 
-Rest::Rest(asio::ssl::context& tls, Venue v, const Signer* signer, std::chrono::milliseconds timeout)
+Rest::Rest(asio::ssl::context& tls, KalshiVenue v, const Signer* signer, std::chrono::milliseconds timeout)
     : tls_(tls), v_(std::move(v)), signer_(signer), timeout_(timeout) {}
 Rest::~Rest() = default;
 
@@ -35,6 +35,8 @@ asio::awaitable<std::unique_ptr<Rest::Conn>> Rest::open(const std::string& host)
 }
 
 asio::awaitable<HttpReply> Rest::call(http::verb method, std::string path, std::string body) {
+    if (v_.read_only && method != http::verb::get)
+        throw std::logic_error(std::string(http::to_string(method)) + " " + path + " refused: " + v_.name + " is read-only");
     HttpReply out;
     int limited = 0;
     const std::string& host = method == http::verb::get && !v_.read_host.empty() ? v_.read_host : v_.rest_host;

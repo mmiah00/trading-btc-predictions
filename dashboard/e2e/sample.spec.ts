@@ -23,6 +23,21 @@ for (const width of [390, 1440]) {
   }
 }
 
+for (const width of [390, 1440]) {
+  test(`"Next hour" zooms in without spilling at ${width} px, and the tab says sample data`, async ({ page }) => {
+    const errors = problems(page);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?state=normal", { waitUntil: "networkidle" });
+    await expect(page).toHaveTitle("Where BTC (sample data)");
+    const chart = page.getByRole("region", { name: /Price, signals/ });
+    await chart.getByRole("button", { name: "Next hour" }).click();
+    await expect(chart.getByRole("button", { name: "Next hour" })).toHaveAttribute("aria-pressed", "true");
+    await expect(chart.getByText(/^(Past )?30 min$/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), "wider than the screen").toBeLessThanOrEqual(width);
+    expect(errors).toEqual([]);
+  });
+}
+
 test("the stale state says the forecast is delayed", async ({ page }) => {
   await page.goto("/?state=stale");
   await expect(page.locator("header [data-status]")).toHaveAttribute("data-status", "stale");

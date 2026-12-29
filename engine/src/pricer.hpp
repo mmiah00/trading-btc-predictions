@@ -20,7 +20,7 @@ constexpr int64_t kIndexMaxAgeMs = 10'000;  // as predict.R and the publisher: a
 struct StrikeValue {
     const MarketInfo* market = nullptr;
     double p1 = 0;                 // NaN when there is no distribution
-    std::optional<Quote> quote;    // nullopt when the book isn't trusted
+    std::optional<BookQuote> quote;    // nullopt when the book isn't trusted
 };
 
 struct Snapshot {

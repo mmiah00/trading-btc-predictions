@@ -51,6 +51,16 @@ bool levels(dom::element side, std::map<int64_t, int64_t>& out) {
 }
 }  // namespace
 
+std::optional<Depth> parse_rest_book(std::string_view body) {
+    dom::element doc, book, side;
+    if (parser().parse(body.data(), body.size()).get(doc) || doc["orderbook_fp"].get(book)) return std::nullopt;
+    Depth d;
+    // A side that isn't there is empty; one that is there must be readable (an empty side may also be null).
+    for (auto [name, out] : {std::pair{"yes_dollars", &d.yes}, std::pair{"no_dollars", &d.no}})
+        if (!book[name].get(side) && !side.is_null() && !levels(side, *out)) return std::nullopt;
+    return d;
+}
+
 void KalshiBooks::market_list(std::string_view line) {
     dom::element doc;
     dom::array list;
@@ -82,6 +92,17 @@ void KalshiBooks::distrust_all() {
 void KalshiBooks::lost() {
     ++gaps_;
     distrust_all();
+}
+
+void KalshiBooks::forget(int64_t closed_before_ms) {
+    for (auto it = markets_.begin(); it != markets_.end();) {
+        if (it->second.close_ms < closed_before_ms) {
+            books_.erase(it->first);
+            it = markets_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 bool recorder_book_gap(std::string_view line) {
@@ -169,10 +190,24 @@ const MarketInfo* KalshiBooks::market(const std::string& ticker) const {
     return it == markets_.end() ? nullptr : &it->second;
 }
 
-std::optional<Quote> KalshiBooks::quote(const std::string& ticker) const {
+std::optional<Depth> KalshiBooks::depth(const std::string& ticker) const {
     auto it = books_.find(ticker);
     if (it == books_.end() || !it->second.trusted) return std::nullopt;
-    Quote q;
+    return Depth{it->second.yes, it->second.no};
+}
+
+std::optional<int64_t> KalshiBooks::level(const std::string& ticker, bool yes, int64_t price_e4) const {
+    auto it = books_.find(ticker);
+    if (it == books_.end() || !it->second.trusted) return std::nullopt;
+    const auto& side = yes ? it->second.yes : it->second.no;
+    auto l = side.find(price_e4);
+    return l == side.end() ? 0 : l->second;
+}
+
+std::optional<BookQuote> KalshiBooks::quote(const std::string& ticker) const {
+    auto it = books_.find(ticker);
+    if (it == books_.end() || !it->second.trusted) return std::nullopt;
+    BookQuote q;
     if (!it->second.yes.empty()) {
         auto best = std::prev(it->second.yes.end());
         q.bid_e4 = best->first;

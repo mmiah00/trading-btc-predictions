@@ -2,7 +2,7 @@
 // public/fixtures, with a picker for each page state. A build with
 // VITE_FEED=live (`npm run live` locally, and the deployed site) connects to
 // the relay at /live and reads the report files from /reports/.
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LiquidMetal } from "./components/background/LiquidMetal.tsx";
 import { StatePicker } from "./components/dev/StatePicker.tsx";
 import { ThemeToggle } from "./components/layout/ThemeToggle.tsx";
@@ -17,6 +17,12 @@ import { Page } from "./Page.tsx";
 
 const LIVE = import.meta.env.VITE_FEED === "live";
 const REPORTS = `${import.meta.env.BASE_URL}reports/`;
+
+// The browser tab says "sample data" only while the page shows it.
+const pageTitle = (sample: boolean) => (sample ? "Where BTC (sample data)" : "Where BTC");
+function usePageTitle(sample: boolean) {
+  useEffect(() => { document.title = pageTitle(sample); }, [sample]);
+}
 
 export default function App() {
   const [theme, setTheme] = useTheme();
@@ -36,6 +42,7 @@ function LiveApp({ actions }: { actions: ReactNode }) {
   const portfolio = useReport("portfolio", REPORTS);
   const calibration = useReport("calibration", REPORTS);
   const f = live.forecast;
+  usePageTitle(f?.isSample === true); // real until a forecast says otherwise
   const unavailable = !feed.opened && feed.failures >= UNAVAILABLE_AFTER;
   return (
     <Page
@@ -64,6 +71,7 @@ function SampleApp({ actions }: { actions: ReactNode }) {
   const calibration = useReport("calibration", base);
 
   const now = useNow({ frozenAt: state && Date.parse(state.now) }); // frozen at the state's moment
+  usePageTitle(true);
   const f = live.data?.forecast;
   const status = deriveStatus(f, now, live.data?.connected ?? true);
   const failed = live.isError || states.isError;

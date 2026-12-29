@@ -1,12 +1,14 @@
 [Unit]
-Description=Kalshi engine: prices every strike each second and writes the model tape (holds no key, sends no orders)
+Description=Kalshi engine: prices every strike each second from its own feed of Kalshi's market data and writes the model tape (read-only key, sends no orders)
 After=network-online.target kalshi-recorder.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
 User=azureuser
-ExecStart=/home/azureuser/engine/kalshi_engine --data /home/azureuser/recorder/data/raw --params /home/azureuser/paper/data/publisher/forecast.json --tape /home/azureuser/engine/data
+# Its own WebSocket feed of Kalshi's books and the relayed index, signed with the recorder's read-only key. The real
+# exchange's address is read-only in the code too (engine/src/rest.hpp): nothing but GET can be sent there.
+ExecStart=/home/azureuser/engine/kalshi_engine --feed kalshi --key-dir /home/azureuser/.kalshi --params /home/azureuser/paper/data/publisher/forecast.json --tape /home/azureuser/engine/data
 Restart=always
 RestartSec=10
 # On a stop it finishes the hour's tape file, which takes about a second.

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Envelope, Forecast } from "../../data/schema.ts";
-import { chartHeight, chartLayout, dotPositions, DOT_R, nextHour } from "./layout.ts";
+import { chartHeight, chartLayout, dotPositions, DOT_R, minuteTicks, nextHour, zoomHeight } from "./layout.ts";
+import { sliderRange } from "./level.ts";
 
 const live = JSON.parse(readFileSync(new URL("../../../public/fixtures/normal/live.json", import.meta.url), "utf8")) as Envelope[];
 const f = live.find((m): m is Extract<Envelope, { type: "forecast" }> => m.type === "forecast")!.data as Forecast;
@@ -49,6 +50,42 @@ describe.each([320, 390, 700, 1040, 1600])("layout at %ipx", (width) => {
       expect(d.x - DOT_R).toBeGreaterThanOrEqual(L.settleX);
       expect(d.x + DOT_R).toBeLessThanOrEqual(L.right + 1e-9);
     }
+  });
+});
+
+describe.each([320, 390, 700, 1040, 1600])("zoomed layout (Next hour) at %ipx", (width) => {
+  const r = sliderRange(q);
+  const normal = chartLayout({ width, height: chartHeight(width), now, hours: 12, settlesAt, values: [...q, r.min, r.max] });
+  const L = chartLayout({ width, height: zoomHeight(width), now, hours: 0.5, settlesAt, values: [...q], zoom: true });
+  const step = (x: typeof L) => x.yTicks[1]! - x.yTicks[0]!;
+
+  it("gives the forecast most of the width, still in order", () => {
+    expect((L.settleX - L.nowX) / (L.settleX - L.left)).toBeGreaterThan(0.6);
+    expect(L.left).toBeLessThan(L.nowX);
+    expect(L.settleX).toBeLessThan(L.right);
+    expect(L.past(now - 30 * 60_000)).toBeCloseTo(L.left, 9);
+    expect(L.future(settlesAt)).toBeCloseTo(L.settleX, 9);
+  });
+
+  it("draws a finer price scale than the normal view, with every outcome inside", () => {
+    expect(step(L)).toBeLessThan(step(normal));
+    expect(L.yTicks.length).toBeGreaterThanOrEqual(5);
+    for (const v of q) {
+      expect(L.y(v)).toBeGreaterThanOrEqual(L.top - 1e-9);
+      expect(L.y(v)).toBeLessThanOrEqual(L.bottom + 1e-9);
+    }
+  });
+});
+
+describe("minute ticks", () => {
+  const from = Date.parse("2026-12-29T20:03:00Z"), to = Date.parse("2026-12-29T21:00:00Z");
+  it("sit on round minutes, as far apart as the space needs", () => {
+    const ten = minuteTicks(from, to, 10); // 5 minutes would be 50px, under the 56px gap
+    expect(ten[0]).toBe(Date.parse("2026-12-29T20:10:00Z"));
+    expect(ten.at(-1)).toBe(to);
+    expect(new Set(ten.slice(1).map((t, i) => t - ten[i]!))).toEqual(new Set([600_000]));
+    expect(minuteTicks(from, to, 20)[1]! - minuteTicks(from, to, 20)[0]!).toBe(300_000);
+    expect(minuteTicks(from, to, 1)).toEqual([]);
   });
 });
 

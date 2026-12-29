@@ -8,7 +8,7 @@ namespace http = beast::http;
 namespace websocket = beast::websocket;
 using namespace std::chrono_literals;
 
-KalshiSocket::KalshiSocket(asio::io_context& io, asio::ssl::context& tls, Venue v, const Signer* signer, Handlers h,
+KalshiSocket::KalshiSocket(asio::io_context& io, asio::ssl::context& tls, KalshiVenue v, const Signer* signer, Handlers h,
                            std::chrono::seconds stall)
     : io_(io), tls_(tls), v_(std::move(v)), signer_(signer), h_(std::move(h)), stall_(stall), backoff_(io) {}
 

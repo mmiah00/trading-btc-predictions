@@ -1,5 +1,6 @@
 #include "pricer.hpp"
 #include <pricing_core/pricing.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -8,12 +9,14 @@ Snapshot price(int64_t now_ms, const Market& market, const KalshiBooks& books, c
     s.at_ms = now_ms;
     s.settles_ms = next_settlement(now_ms);
     const int64_t now_ns = now_ms * 1'000'000;
-    if (market.center_recv_ns() > 0) s.center_age_ms = (now_ns - market.center_recv_ns()) / 1'000'000;
+    // Live from the engine's own feed, a second is priced 150 ms after it with everything received by then, so an input
+    // can be slightly newer than the second: it counts as 0 ms old.
+    if (market.center_recv_ns() > 0) s.center_age_ms = std::max<int64_t>(0, (now_ns - market.center_recv_ns()) / 1'000'000);
     s.center = market.center(now_ns, kIndexMaxAgeMs * 1'000'000);
     s.prints = market.window_prints(now_ms);
     if (params_usable(params, now_ms)) s.params = params;
     if (s.center) s.dist = distribution(s.params, *s.center, now_ms, s.prints);
-    if (books.last_recv_ns() > 0) s.book_age_ms = (now_ns - books.last_recv_ns()) / 1'000'000;
+    if (books.last_recv_ns() > 0) s.book_age_ms = std::max<int64_t>(0, (now_ns - books.last_recv_ns()) / 1'000'000);
 
     const auto markets = books.event_markets(s.settles_ms);
     if (!markets.empty()) s.event = markets.front()->event;

@@ -31,7 +31,7 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 struct World {
     std::vector<MarketInfo> markets;
     std::vector<double> p1;
-    std::vector<std::optional<Quote>> books;
+    std::vector<std::optional<BookQuote>> books;
     Distribution dist;
     std::string status = "ok", why;
     double center = 48500;
@@ -48,7 +48,7 @@ struct World {
             m.close_ms = kSettles;
             markets.push_back(m);
             p1.push_back(0.5);
-            books.push_back(Quote{});
+            books.push_back(BookQuote{});
         }
         dist.settles_ms = kSettles;
         dist.mean = 48500;
@@ -62,7 +62,7 @@ struct World {
         return size_t(-1);
     }
     void ask(double k, int64_t ask_e4, int64_t size_e2 = 10000, int64_t bid_e4 = -1) {
-        books[at_strike(k)] = Quote{bid_e4 < 0 ? ask_e4 - 100 : bid_e4, ask_e4, 100, size_e2};
+        books[at_strike(k)] = BookQuote{bid_e4 < 0 ? ask_e4 - 100 : bid_e4, ask_e4, 100, size_e2};
     }
     void p(double k, double v) { p1[at_strike(k)] = v; }
     const std::string& ticker(double k) const { return markets[at_strike(k)].ticker; }

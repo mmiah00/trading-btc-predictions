@@ -1,10 +1,10 @@
 import { line } from "d3-shape";
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Forecast, Signal } from "../../data/schema.ts";
-import { clockET, hourET, money, timeET } from "../../lib/format.ts";
+import { clockET, hourET, minuteET, money, timeET } from "../../lib/format.ts";
 import { indexAt, priceAt, sinceTime, type Point } from "../../lib/series.ts";
 import { ForecastFan } from "./ForecastFan.tsx";
-import { chartLayout, DOT_R } from "./layout.ts";
+import { chartLayout, DOT_R, minuteTicks } from "./layout.ts";
 import { QuantileDots } from "./QuantileDots.tsx";
 import { describeSignal } from "./describe.ts";
 import { SignalMarkers, type Placed } from "./SignalMarkers.tsx";
@@ -23,13 +23,14 @@ type Props = {
   height: number;
   now: number;
   hours: number;
+  zoom?: boolean; // the "Next hour" view: half an hour of history and a wide forecast on a finer scale
   series: Point[];
   forecast?: Forecast;
   mode: ForecastMode;
   note?: string; // said over the forecast area when it is greyed or hidden
   signals: Signal[];
   level: number | null;
-  levelRange: [number, number] | null; // kept inside the chart so dragging never rescales it
+  levelRange: [number, number] | null; // kept inside the chart so dragging never rescales it (not when zoomed)
   chance: string | null;
 };
 
@@ -40,6 +41,7 @@ type Tip = { x: number; rows: TipRow[] };
 // all on one vertical scale. The browser only draws what it was sent.
 export function PriceChart(p: Props) {
   const { width, height, now, hours, series, forecast, mode, signals, level } = p;
+  const zoom = p.zoom ?? false;
   const showFan = mode !== "hidden" && forecast !== undefined;
   const q = showFan ? forecast.quantiles : null;
   const from = now - hours * HOUR;
@@ -48,16 +50,17 @@ export function PriceChart(p: Props) {
   const L = useMemo(() => {
     const fan = showFan ? forecast.fan : [];
     return chartLayout({
-      width, height, now, hours,
+      width, height, now, hours, zoom,
       settlesAt: forecast ? Date.parse(forecast.settlesAt) : 0,
       values: [
         ...visible.map(([, v]) => v),
         ...(q ? [q[0]!, q[q.length - 1]!] : []),
         ...fan.flatMap((b) => [b.q05, b.q95]),
-        ...(showFan && p.levelRange ? p.levelRange : []),
+        // zoomed, the scale fits the forecast itself; a level beyond it is marked at the edge
+        ...(showFan && p.levelRange && !zoom ? p.levelRange : []),
       ],
     });
-  }, [width, height, now, hours, forecast, showFan, q, visible, p.levelRange]);
+  }, [width, height, now, hours, zoom, forecast, showFan, q, visible, p.levelRange]);
 
   // the history line is the costly part; it only changes when the data or the size does
   const path = useMemo(() => line<Point>().x(([t]) => L.past(t)).y(([, v]) => L.y(v))(visible) ?? "", [visible, L]);
@@ -145,15 +148,27 @@ export function PriceChart(p: Props) {
     };
   }
 
-  // hour ticks along the past, on New York hours, at least 56px apart
+  // hour ticks along the past, on New York hours, at least 56px apart; zoomed,
+  // clock times along the past and the forecast, one step for both
   const perHour = (L.nowX - L.left) / hours;
   const every = [1, 3, 6, 12].find((e) => e * perHour >= 56) ?? 24;
-  const hourTicks: number[] = [];
-  for (let t = Math.ceil(from / HOUR) * HOUR; t < now; t += HOUR)
-    if (Number(h23.format(t)) % every === 0 && L.past(t) > L.left + 18 && L.past(t) < L.nowX - 40) hourTicks.push(t);
+  const timeTicks: { t: number; x: number }[] = [];
+  if (zoom) {
+    const perMinute = Math.min(perHour / 60, (L.settleX - L.nowX) / ((L.settlesAt - now) / 60_000));
+    for (const t of minuteTicks(from, L.settlesAt, perMinute)) {
+      const x = t <= now ? L.past(t) : L.future(t);
+      const clear = t <= now ? x > L.left + 18 && x < L.nowX - 40 : x > L.nowX + 40 && x < L.settleX - 40;
+      if (clear) timeTicks.push({ t, x });
+    }
+  } else {
+    for (let t = Math.ceil(from / HOUR) * HOUR; t < now; t += HOUR)
+      if (Number(h23.format(t)) % every === 0 && L.past(t) > L.left + 18 && L.past(t) < L.nowX - 40) timeTicks.push({ t, x: L.past(t) });
+  }
 
   const last = visible.at(-1);
-  const levelY = level !== null && showFan ? L.y(level) : null;
+  const [yLow, yHigh] = L.y.domain() as [number, number];
+  const offChart = level !== null && showFan ? (level > yHigh ? "above" : level < yLow ? "below" : null) : null;
+  const levelY = level !== null && showFan && !offChart ? L.y(level) : null;
   // the latest price goes above or below its dot, whichever side the line leaves clear
   const endBelow = useMemo(() => {
     if (!last) return false;
@@ -180,11 +195,11 @@ export function PriceChart(p: Props) {
           </g>
         ))}
         {[L.nowX, L.settleX].map((x) => <line key={x} x1={x} x2={x} y1={L.top - 10} y2={L.bottom} className={ui.axis} />)}
-        <text x={L.left} y={14} className={styles.region}>Past {hours} hours</text>
+        <text x={L.left} y={14} className={styles.region}>{zoom ? (L.nowX - L.left >= 100 ? "Past 30 min" : "30 min") : `Past ${hours} hours`}</text>
         <text x={L.nowX + 8} y={14} className={styles.region}>Forecast</text>
         <text x={L.settleX + 8} y={14} className={styles.region}>Outcomes</text>
-        {hourTicks.map((t) => (
-          <text key={t} x={L.past(t)} y={height - 8} className={ui.tick} textAnchor="middle">{hourET(t)}</text>
+        {timeTicks.map(({ t, x }) => (
+          <text key={t} x={x} y={height - 8} className={ui.tick} textAnchor="middle">{zoom ? minuteET(t) : hourET(t)}</text>
         ))}
         <text x={L.nowX} y={height - 8} className={styles.now} textAnchor="middle">Now</text>
         <text x={L.settleX} y={height - 8} className={ui.tick} textAnchor="middle">{clockET(L.settlesAt)}</text>
@@ -199,6 +214,11 @@ export function PriceChart(p: Props) {
               {money(level!, 0)}{p.chance && L.settleX - L.nowX >= 130 ? ` · ${p.chance} above` : ""}
             </text>
           </g>
+        )}
+        {offChart && (
+          <text x={L.nowX + 8} y={offChart === "above" ? L.top + 4 : L.bottom - 6} className={styles.levelText} data-layer="level-off">
+            {offChart === "above" ? "\u2191" : "\u2193"} {money(level!, 0)}{p.chance ? ` · ${p.chance} above` : ""}
+          </text>
         )}
 
         {/* the past */}

@@ -290,6 +290,17 @@ static void pricer_tests() {
         CHECK(!st.dist);
     });
 
+    test("live from the feed, an index received just after the second counts as 0 ms old and is used", [&] {
+        Setup s;
+        const int64_t at = kClose - 20 * 60'000;
+        Market fresh;
+        fresh.index5((at + 117) * 1'000'000, index5_line(at + 117, 50150.0));
+        auto f = price(at, fresh, s.books, &p);
+        EQ(f.center_age_ms, int64_t(0));
+        EQ(f.why, std::string(""));
+        CHECK(f.dist && f.center && *f.center == 50150.0);
+    });
+
     test("halted in a release hour; params from the hour before carry into the next until R's first run", [&] {
         Setup s;
         const Params rel = params(made, kClose, 29 * 60, var, scale, nu, "release");
