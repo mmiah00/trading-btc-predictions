@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <functional>
 #include <openssl/rand.h>
+#include <simdjson.h>
 
 namespace http = beast::http;
 using namespace std::chrono_literals;
@@ -45,7 +46,9 @@ static const char* usage =
     "  pause-test                      cancel-on-pause at the demo's daily pause (07:45-08:00 New York time); start it\n"
     "                                  within 3 hours before, and keep the computer awake for about 20 minutes after\n"
     "  book-test                       the engine's own book feed: markets added, the relayed index, books against\n"
-    "                                  REST, our 1c bid seen on it, a lost message and a dropped connection repaired\n";
+    "                                  REST, our 1c bid seen on it, a lost message and a dropped connection repaired\n"
+    "  amend-test                      E9-M's expiry renewal: a 1c bid that won't fill, its expiry pushed out by an\n"
+    "                                  amend (same order, still resting past its first expiry), then canceled\n";
 
 static constexpr int64_t kxbtcd_shard = 2;
 
@@ -1540,6 +1543,106 @@ static asio::awaitable<int> book_test(App& a) {
     co_return co_await finish();
 }
 
+// An order's expiry as Kalshi reports it (GET /portfolio/orders/{id}): every field whose name begins with
+// "expiration", as text, and the expiry in UTC seconds if one of them reads as a time (0 if none does).
+static std::pair<std::string, int64_t> order_expiry(const std::string& body) {
+    simdjson::dom::parser p;
+    simdjson::dom::element doc, order;
+    simdjson::dom::object fields;
+    if (p.parse(body).get(doc) || doc["order"].get(order) || order.get_object().get(fields)) return {"unreadable", 0};
+    std::string text;
+    int64_t at = 0;
+    for (auto f : fields) {
+        if (!f.key.starts_with("expiration")) continue;
+        text += (text.empty() ? "" : " ") + std::string(f.key) + "=" + simdjson::minify(f.value);
+        int64_t n = 0;
+        std::string_view v;
+        if (!f.value.get_int64().get(n) && n > 0) at = n > 100'000'000'000 ? n / 1000 : n;
+        else if (!f.value.get_string().get(v)) {
+            if (const int64_t t = rfc3339_ms(std::string(v))) at = t / 1000;
+        }
+    }
+    return {text.empty() ? "no expiration field" : text, at};
+}
+
+// E9-M's expiry renewal (quote_loop.hpp), end to end on the demo exchange. Play money: a 1c bid on a strike far from
+// the money, which doesn't fill, then canceled. About 80 seconds.
+static asio::awaitable<int> amend_test(App& a) {
+    Run run;
+    auto picks = co_await pick(a);
+    if (!picks) co_return 1;
+    const auto spot = safe_spot(*picks);
+    if (!spot) {
+        std::printf("No strike where a 1c bid would rest without filling; try again later.\n");
+        co_return 1;
+    }
+    std::printf("\n1. Rest a 1c %s bid on %s that expires in 60 seconds\n", spot->side_name(), spot->q.ticker.c_str());
+    const auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
+    const Intent i = intent_for(spot->q, spot->side, 1, true, 1, "amend-test");
+    const Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+    if (!v.ok) {
+        std::printf("   risk check refused: %s\n", v.why.c_str());
+        co_return 1;
+    }
+    co_await send_order(a, i);
+    const std::string cid = i.client_id;
+    const Order* o = a.ledger.orders().find(cid);
+    run.step("1. order resting", o && o->state == State::Resting, o ? state_name(o->state) : "not placed");
+    if (!o || o->state != State::Resting) co_return run.report();
+    const std::string oid = o->order_id;
+    const int64_t first = o->intent.expire_s;
+    // Kalshi's read host can lag its trading host by a moment (seen December 30: an order not found just after it was
+    // placed, and the old expiry shown just after an amend), so each read waits up to 5 seconds for what it expects.
+    auto look_for = [&](int64_t expiry) -> asio::awaitable<std::tuple<std::string, int64_t, int64_t, std::optional<OrderUpdate>>> {
+        const int64_t t0 = wall_ns();
+        std::pair<std::string, int64_t> e{"no reply", 0};
+        std::optional<OrderUpdate> u;
+        for (int k = 0; k < 25; ++k) {
+            if (k) co_await sleep_for(200ms);
+            const HttpReply r = co_await a.rest.call(http::verb::get, "/portfolio/orders/" + oid);
+            if (!http_ok(r)) continue;
+            e = order_expiry(r.body);
+            u = parse_order(r.body);
+            if (e.second == expiry) break;
+        }
+        co_return std::tuple{e.first, e.second, (wall_ns() - t0) / 1'000'000, u};
+    };
+    auto [before, before_s, before_ms, before_u] = co_await look_for(first);
+    run.step("2. Kalshi reports the expiry", before_s == first,
+             before + " (sent " + std::to_string(first) + "), read after " + std::to_string(before_ms) + " ms");
+
+    std::printf("\n3. Push the expiry out by 2 minutes with an amend\n");
+    const int64_t later = first + 120;
+    const HttpReply am = co_await amend_expiry(a.rest, *a.ledger.orders().find(cid), later);
+    const auto parsed = http_ok(am) ? parse_amended(am.body) : std::nullopt;
+    run.step("3. amend accepted, same order ID", parsed && parsed->order_id == oid,
+             "HTTP " + std::to_string(am.status) + " in " + ms_taken(am) + ": " + am.body.substr(0, 300));
+    auto [after, after_s, after_ms, u] = co_await look_for(later);
+    run.step("4. new expiry, still resting, nothing else changed", after_s == later && u && u->status == "resting" && u->remaining_e2 == 100,
+             after + (u ? ", " + u->status + ", remaining " + money::count_str(u->remaining_e2) : ", unreadable") + ", read after " +
+                 std::to_string(after_ms) + " ms");
+    const HttpReply again = co_await amend_expiry(a.rest, *a.ledger.orders().find(cid), later);
+    run.step("5. the same amend again changes nothing", again.status == 400 && reply_code(again.body) == "AMEND_ORDER_NO_OP",
+             "HTTP " + std::to_string(again.status) + " " + again.body.substr(0, 200));
+
+    const int64_t wait_s = first + 8 - wall_ns() / 1'000'000'000;
+    std::printf("\n6. Wait %lld s, past the first expiry\n", (long long)std::max<int64_t>(0, wait_s));
+    if (wait_s > 0) co_await sleep_for(std::chrono::seconds(wait_s));
+    co_await refresh(a, cid);
+    o = a.ledger.orders().find(cid);
+    run.step("6. still resting after its first expiry", o && o->state == State::Resting, o ? state_name(o->state) : "gone");
+
+    std::printf("\n7. Cancel it\n");
+    co_await cancel(a, cid);
+    for (int k = 0; k < 5 && (o = a.ledger.orders().find(cid)) && !terminal(o->state); ++k) {
+        co_await sleep_for(1s);
+        co_await refresh(a, cid);
+    }
+    o = a.ledger.orders().find(cid);
+    run.step("7. canceled", o && (o->state == State::Canceled || o->state == State::Filled), o ? state_name(o->state) : "gone");
+    co_return run.report();
+}
+
 static asio::awaitable<int> run(App& a, std::vector<std::string> v) {
     std::string c = v[0];
     std::vector<std::string> args(v.begin() + 1, v.end());
@@ -1558,6 +1661,7 @@ static asio::awaitable<int> run(App& a, std::vector<std::string> v) {
     if (c == "demo-tests" && args.empty()) co_return co_await demo_tests(a);
     if (c == "pause-test" && args.empty()) co_return co_await pause_test(a);
     if (c == "book-test" && args.empty()) co_return co_await book_test(a);
+    if (c == "amend-test" && args.empty()) co_return co_await amend_test(a);
     std::fputs(usage, stderr);
     co_return 2;
 }

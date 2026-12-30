@@ -1,6 +1,6 @@
-// The engine's live loop, first part (plan Decision 84): each second it prices every strike of the event settling next
-// from the model's forecast and the relayed index, and writes the model tape (Decision 21, tape.hpp). It sends no
-// orders.
+// The engine's live loop (plan Decision 84): each second it prices every strike of the event settling next from the
+// model's forecast and the relayed index, and writes the model tape (Decision 21, tape.hpp). It sends no orders unless
+// told to quote, and then only on the demo exchange.
 //
 // Live, it takes Kalshi's books and the relayed index from its own WebSocket (--feed kalshi, market_feed.hpp), as
 // they arrive. Its key only signs the connection, and the real exchange's address is read-only (rest.hpp). With
@@ -20,10 +20,20 @@
 //                            (default ~/paper/data/publisher/forecast.json)
 //          --params-log FILE publisher/forecast.R's forecast_log.csv: each moment gets the forecast current then
 //          --tape DIR        where the tape goes (default ~/engine/data); --print writes it to stdout instead
+//
+// Quoting E9-M (quote_loop.hpp), on the demo exchange only, with play money: the engine also follows its account
+// (account.hpp), and every 200 ms decides whether to rest, renew or cancel one YES ask per event:
+//   kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --quote --journal FILE --releases FILE
+//          --journal FILE    the order journal (ledger.hpp), replayed at start
+//          --releases FILE   research/calendar/releases.csv: no quotes in hours with a scheduled release
+//          --quote-log FILE  one CSV line per order action and change (default quote_log.csv beside the journal)
+// At start, and when it stops, it cancels every resting order on the account and deletes its order groups: the account
+// must be the engine's alone.
 #include "feeds.hpp"
 #include "kalshi_book.hpp"
 #include "market_feed.hpp"
 #include "params_log.hpp"
+#include "quote_loop.hpp"
 #include "sync.hpp"
 #include "pricer.hpp"
 #include "tape.hpp"
@@ -43,9 +53,9 @@ namespace {
 std::atomic<bool> stopping{false};
 
 struct Options {
-    std::string data, params, params_log, tape, feed, key_dir, venue = "prod";
+    std::string data, params, params_log, tape, feed, key_dir, venue = "prod", journal, releases, quote_log;
     int64_t replay_ms = -1, seconds = -1;
-    bool print = false;
+    bool print = false, quote = false;
 };
 
 std::optional<fs::file_time_type> mtime(const fs::path& p) {
@@ -144,6 +154,10 @@ Options parse(int argc, char** argv) {
         else if (a == "--key-dir") o.key_dir = value();
         else if (a == "--venue") o.venue = value();
         else if (a == "--print") o.print = true;
+        else if (a == "--quote") o.quote = true;
+        else if (a == "--journal") o.journal = value();
+        else if (a == "--releases") o.releases = value();
+        else if (a == "--quote-log") o.quote_log = value();
         else if (a == "--seconds") o.seconds = std::stoll(value());
         else if (a == "--replay") {
             o.replay_ms = parse_iso(value());
@@ -155,6 +169,12 @@ Options parse(int argc, char** argv) {
     // No default key: on a laptop ~/.kalshi may hold a key that can trade.
     if (o.feed == "kalshi" && o.key_dir.empty()) throw std::invalid_argument("--feed kalshi needs --key-dir");
     if (o.venue != "prod" && o.venue != "demo") throw std::invalid_argument("--venue must be prod or demo");
+    if (o.quote) {
+        // The real exchange's address is read-only (rest.hpp); real orders need a trading key and venue (Plan Phase 4).
+        if (o.feed != "kalshi" || o.venue != "demo") throw std::invalid_argument("--quote needs --feed kalshi --venue demo");
+        if (o.journal.empty() || o.releases.empty()) throw std::invalid_argument("--quote needs --journal and --releases");
+        if (o.quote_log.empty()) o.quote_log = (fs::path(o.journal).parent_path() / "quote_log.csv").string();
+    }
     return o;
 }
 
@@ -236,10 +256,49 @@ int live_feed(const Options& o) {
     log_line("pricing each second from Kalshi's " + rest.venue().name + " (" + rest.venue().ws_host + "); tape " +
              (tape ? o.tape + "/engine_tape" : std::string("to stdout")));
 
+    // Quoting: the account, the journal and the quote loop.
+    std::unique_ptr<Ledger> ledger;
+    std::unique_ptr<Account> account;
+    std::unique_ptr<QuoteLoop> quoting;
+    if (o.quote) {
+        ledger = std::make_unique<Ledger>(o.journal);
+        account = std::make_unique<Account>(io, tls, rest, &signer, *ledger);
+        account->log = [](const std::string& l) { log_line("account: " + l); };
+        QuoteSettings qs;
+        if (o.venue == "demo") qs.daily_pause = std::make_pair(7 * 3600 + 45 * 60, 8 * 3600);
+        Schedule schedule(load_releases(o.releases));
+        if (schedule.calendar_end() < wall_ms() / 1000 + 14 * 86400) throw std::runtime_error("the release calendar ends within two weeks");
+        quoting = std::make_unique<QuoteLoop>(io, rest, *ledger, *account, Quoter(qs, std::move(schedule)), RiskGate{}, o.quote_log);
+        quoting->log = [](const std::string& l) { log_line("quote: " + l); };
+        log_line("quoting E9-M on the " + rest.venue().name + " exchange; journal " + o.journal + " (" +
+                 std::to_string(ledger->replayed()) + " lines replayed), quote log " + o.quote_log);
+    }
+    bool done = false, ticking = false;
+
     asio::co_spawn(
         io,
         [&]() -> asio::awaitable<void> {
             co_await feed.start(std::chrono::seconds(0));
+            if (quoting) {
+                const bool ready = co_await account->start(true, std::chrono::seconds(15));
+                log_line(ready ? "account ready" : "account not ready: no quotes until it is");
+                quoting->start();
+                ticking = true;
+                asio::co_spawn(
+                    io,
+                    [&]() -> asio::awaitable<void> {
+                        asio::steady_timer t(io);
+                        while (!stopping && !done) {
+                            t.expires_after(std::chrono::milliseconds(200));
+                            co_await t.async_wait(asio::use_awaitable);
+                            if (stopping || done) break;
+                            const Snapshot s = engine.step(wall_ms(), feed.state().market(), feed.state().books());
+                            quoting->tick(s, feed.socket().connected());
+                        }
+                        ticking = false;
+                    },
+                    asio::detached);
+            }
             asio::steady_timer timer(io);
             const int64_t began = wall_ms();
             int64_t last = -1;
@@ -268,7 +327,14 @@ int live_feed(const Options& o) {
                 if (second % 60'000 == 0) log_line(Engine::summary(s));
                 if (second % 3'600'000 == 0) log_line(Engine::feed_health(feed));
             }
+            done = true;
             log_line(Engine::feed_health(feed));
+            if (quoting) {
+                while (ticking) co_await sleep_for(std::chrono::milliseconds(20));
+                if (!co_await quoting->stop()) log_line("ORDERS MAY STILL BE RESTING: check the account");
+                account->stop();
+                while (!account->stopped() || !quoting->stopped()) co_await sleep_for(std::chrono::milliseconds(20));
+            }
             feed.stop();
             while (!feed.stopped()) co_await sleep_for(std::chrono::milliseconds(20));
         },
@@ -288,7 +354,8 @@ int main(int argc, char** argv) {
         o = parse(argc, argv);
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\nusage: kalshi_engine --feed kalshi --key-dir DIR [--venue prod|demo] | --feed recorder | "
-                     "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n";
+                     "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n"
+                     "       [--quote --journal FILE --releases FILE [--quote-log FILE]]   (demo exchange only)\n";
         return 2;
     }
     std::signal(SIGINT, [](int) { stopping = true; });

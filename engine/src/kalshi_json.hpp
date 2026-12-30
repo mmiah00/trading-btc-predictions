@@ -12,6 +12,21 @@ std::string json_quote(const std::string& s);
 // with an expiry. Every order is canceled by Kalshi if trading pauses, and never trades against our own orders.
 std::string create_order_body(const Intent& i, const std::string& order_group_id = "");
 
+// POST /portfolio/events/orders/{order_id}/amend (AmendOrderV2, checked December 30, 2026): the order's own price and
+// size with a new expiry. Kalshi keeps an order's place in the queue when only its expiry changes (or its size goes
+// down); a new price or a larger size sends it to the back. count is the order's whole size: what has filled plus what
+// should still rest. An amend that changes nothing is refused (AMEND_ORDER_NO_OP).
+std::string amend_expiry_body(const Order& o, int64_t expire_s);
+// Its reply (HTTP 200): {"order_id", "ts_ms", ...}. nullopt if unreadable.
+struct Amended { std::string order_id; int64_t ts_ms = 0; };
+std::optional<Amended> parse_amended(const std::string& body);
+// Kalshi's error code in a reply body ("" if none).
+std::string reply_code(const std::string& body);
+
+// GET /exchange/status: {"exchange_active": true, "trading_active": true, ...}. True only when both are; nullopt if
+// unreadable.
+std::optional<bool> parse_trading_active(const std::string& body);
+
 // What an HTTP reply to a create means. http_status 0 means no reply (timeout or dropped connection).
 struct Reply {
     enum Kind { Accepted, Rejected, Unknown, RateLimited, Paused } kind;

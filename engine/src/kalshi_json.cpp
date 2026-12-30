@@ -86,6 +86,30 @@ static Reply classify_kind(int st, const std::string& body) {
     return {Reply::Rejected, code, ""};
 }
 
+std::string amend_expiry_body(const Order& o, int64_t expire_s) {
+    return "{\"ticker\":" + json_quote(o.intent.ticker) + ",\"side\":\"" + api_side(o.intent.side) + "\",\"price\":\"" +
+           money::price_str(yes_price_e4(o.intent)) + "\",\"count\":\"" + money::count_str(o.filled_e2 + o.remaining_e2) +
+           "\",\"expiration_time\":" + std::to_string(expire_s) + ",\"client_order_id\":" + json_quote(o.intent.client_id) + "}";
+}
+
+std::optional<Amended> parse_amended(const std::string& body) {
+    dom::element doc;
+    if (!parse(body, doc)) return std::nullopt;
+    Amended a{text(doc, "order_id"), whole(doc, "ts_ms")};
+    if (a.order_id.empty()) return std::nullopt;
+    return a;
+}
+
+std::string reply_code(const std::string& body) { return error_code(body); }
+
+std::optional<bool> parse_trading_active(const std::string& body) {
+    dom::element doc;
+    bool exchange = false, trading = false;
+    if (!parse(body, doc) || doc["exchange_active"].get_bool().get(exchange) || doc["trading_active"].get_bool().get(trading))
+        return std::nullopt;
+    return exchange && trading;
+}
+
 std::optional<Created> parse_created(const std::string& body) {
     dom::element doc;
     if (!parse(body, doc)) return std::nullopt;

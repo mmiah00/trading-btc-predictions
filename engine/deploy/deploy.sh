@@ -15,7 +15,7 @@ key=~/.ssh/kalshi-recorder.pem; host=azureuser@$ip
 echo "--- building and testing the engine (without sanitizers, in engine/build-deploy)"
 cmake -S engine -B engine/build-deploy -G Ninja -DSANITIZE=OFF >/dev/null
 cmake --build engine/build-deploy
-for t in "engine_tests research/calendar/releases.csv" pricing_tests shadow_tests market_feed_tests account_tests; do
+for t in "engine_tests research/calendar/releases.csv" pricing_tests shadow_tests market_feed_tests account_tests quoter_tests; do
   engine/build-deploy/$t > /dev/null 2>&1 || { engine/build-deploy/$t | grep -v '^ok'; exit 1; }
 done
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT

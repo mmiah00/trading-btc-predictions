@@ -2,7 +2,7 @@
 
 Will place and track orders on Kalshi, first on the demo exchange and later with real money. Only the demo exchange can take orders: the real exchange's address is in the code for market data alone, and `rest` refuses anything but GET there, so nothing here can trade real money.
 
-It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part reads market data and sends no orders.
+It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part reads market data and sends no orders. With `--quote` it also runs E9-M with real orders, on the demo exchange only ("Live quoting", below).
 
 ## Build and test
 
@@ -15,6 +15,7 @@ cmake -S . -B build && cmake --build build
 ./build/shadow_tests
 ./build/account_tests
 ./build/market_feed_tests
+./build/quoter_tests
 cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 ```
 
@@ -43,6 +44,8 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `params_log` | Reads `forecast_log.csv`, so a replay uses the forecast that was current at each moment. |
 | `feeds` | Reads the recorder's streams that pricing needs (index, market list, books, lost-message reports) up to a given moment. Shared by `kalshi_engine` and `kalshi_shadow`. |
 | `maker` | E9-M's quoting rule: which strike to rest one YES ask on (above the expected settlement, 3–20¢, at least p₁ + m, join only), the margin m = max(1¢, 2·Δ·σ$·√(L + D)), and when to cancel (data, the 10-minute cutoff, p₁ within m/2, outbid). It only decides; the live engine will reuse it. |
+| `quoter` | E9-M's order decisions from the pricing snapshot and the journal, with no network: rest one YES ask per event (a NO bid), wait on an order that is sent, unanswered or being canceled, cancel when the rule, the schedule, a pause, the feed or the account says so, renew the 60-second expiry 30 seconds before it lapses (never past the 10-minute cutoff), and no more orders in an event after a fill. Also the quote log's lines, with marks 10, 60 and 300 seconds after each fill. Tested offline. |
+| `quote_loop` | Sends what `quoter` decides, one request at a time: the risk gate, the journal, the event's order group from `account`, then the order; an unclear answer is looked up, never resent. Renews with an expiry-only amend, which keeps the order's place in the queue. Reads Kalshi's exchange status every 30 seconds, and runs the kill switch when the engine stops. |
 | `shadow` | Runs the rule on recorded data with no orders and fills the hypothetical orders from the trades that followed, under a generous and a strict assumption about the queue. Marks each fill to p₁ 10, 60 and 300 seconds later and to Kalshi's result. |
 
 Taking orders are immediate-or-cancel. Resting orders are post-only, have an expiry time, and are canceled if Kalshi pauses trading.
@@ -147,6 +150,35 @@ It adds rows to `orders.csv`, `trades.csv` and `events.csv` in `--out` (default 
 
 It is not pass or fail. It tests the code, bounds the fill rate, and shows whether fills come just before p₁ moves against the order. E9-M's pass rule is judged only on the live run.
 
+## Live quoting (E9-M, demo exchange)
+
+`kalshi_engine --quote` runs E9-M with real orders (plan Section 13): the `maker` rule, every 200 ms, on the engine's own pricing and book feed. Only on the demo exchange, with play money: the real exchange's address is read-only, and trading there needs its own key and venue (Plan Phase 4, Decision 88).
+
+```bash
+build/kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --params forecast.json \
+    --quote --journal ../data/engine/demo_quote_journal.jsonl --releases ../research/calendar/releases.csv
+```
+
+- At start it runs the kill switch, deletes old order groups and checks the journal against Kalshi (`account`). The account must be the engine's alone: an order placed by hand, or by `kalshi_demo`, makes the account unfit to trade until the engine restarts.
+- Each order is one contract, post-only, `good_till_canceled` with `expiration_time` 60 seconds ahead (never past the 10-minute cutoff), `cancel_order_on_pause`, `self_trade_prevention_type` `taker_at_cross`, in its event's order group (limit 1 contract), and through the risk gate first.
+- It cancels when the rule does (p₁ within m/2, outbid, stale data, cutoff), when the account isn't ready, the feed is disconnected or no book message has come for 60 seconds, the exchange status says trading isn't active (or is a minute and a half old), within a minute of a scheduled pause (Thursday 3–5 a.m. ET; the demo's daily 07:45–08:00 too), or in an hour with a release. Nothing new goes up while an order is sent, unanswered or being canceled, since it might have filled. A cancel Kalshi hasn't confirmed in 5 seconds is sent again.
+- After a fill the event takes no more orders. After an order ends unfilled the next waits 2 seconds; an event takes at most 40.
+- The quote log (`--quote-log`, default `quote_log.csv` beside the journal) has one line per action (place, cancel, renew) with what the rule saw, and one per change (resting, canceled, rejected, filled), plus marks of p₁ 10, 60 and 300 seconds after each fill for the markouts. Lines are written as things finish; sort by `ms`.
+- Stopping (Ctrl-C, or `--seconds`) waits for the request in flight, then runs the kill switch.
+
+`kalshi_demo amend-test` checks the renewal on its own: a 1¢ bid that won't fill, its expiry pushed out 2 minutes by an amend (same order ID, still resting past its first expiry), the same amend again refused as changing nothing, then canceled. Run it while the engine isn't quoting on the same account.
+
+**First demo run (December 30, 15:37–16:01 UTC; the laptop then slept until 17:36).**
+- **Orders:** 17 orders placed, at 9–20¢, all accepted in 81–104 ms.
+- **Cancels:** all 17 canceled by the rule, 11 outbid and 6 for margin. Kalshi confirmed each in 78–93 ms, after 0.4 to 10.8 seconds of resting (median 3.4).
+- **Not seen:** no fills, and no renewals (no order rested the 30 seconds a renewal needs).
+- **Account:** the journal agreed with Kalshi at every minute check, and the account WebSocket, closed by Kalshi at 15:55, was back in 1 second.
+- **Feed:** the 60-second book-age rule stopped quotes when the demo's books went quiet before settlement.
+- **Stop:** on waking, `--seconds` had passed, and the kill switch left nothing resting.
+- **`amend-test`:** passed all 7 steps the same afternoon. Kalshi's read host lagged its trading host by about 0.4 seconds: an order just placed wasn't found yet, and an amended one still showed its old expiry, so the test waits for both.
+
+Not applied yet, as in `maker`: E1's index-move threshold and maximum quote age (Decision 82). L, the cancel latency in the margin, is still the 1-second placeholder until it is measured in production.
+
 ## Still to build
 
-Cancel-latency measurements from the server with its own trading key, live quoting (E9-M, reusing `maker`, gated by `account` and placing each order in its event's group), daily balance reconciliation, a live crossing in the cancel race, and cancel-on-pause (`pause-test`).
+Cancel-latency measurements from the server with its own trading key (Decision 88), daily balance reconciliation, the daily loss stop's bookkeeping (each event's result fed to the risk gate; it can't bind at one contract an event, since 24 losses of 98¢ are under $25), a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).

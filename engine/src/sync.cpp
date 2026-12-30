@@ -117,6 +117,21 @@ asio::awaitable<HttpReply> cancel_order(Rest& rest, const std::string& order_id,
     co_return co_await rest.call(http::verb::delete_, "/portfolio/events/orders/" + order_id + "?market_ticker=" + ticker);
 }
 
+asio::awaitable<HttpReply> amend_expiry(Rest& rest, const Order& o, int64_t expire_s) {
+    co_return co_await rest.call(http::verb::post, "/portfolio/events/orders/" + o.order_id + "/amend", amend_expiry_body(o, expire_s));
+}
+
+asio::awaitable<std::optional<bool>> trading_active(Rest& rest) {
+    HttpReply r;
+    try {
+        r = co_await rest.call(http::verb::get, "/exchange/status");
+    } catch (const std::exception&) {
+        co_return std::nullopt;
+    }
+    if (!http_ok(r)) co_return std::nullopt;
+    co_return parse_trading_active(r.body);
+}
+
 asio::awaitable<HttpReply> create_group(Rest& rest, int64_t contracts, int64_t shard) {
     co_return co_await rest.call(http::verb::post, "/portfolio/order_groups/create", order_group_body(contracts, shard));
 }

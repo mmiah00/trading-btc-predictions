@@ -39,6 +39,13 @@ asio::awaitable<std::optional<int64_t>> shard_cash(Rest& rest, int64_t shard);
 // cancel goes to shard 0 and gets 404 while the order rests on (KXBTCD's) shard 2. Never throws; check the reply.
 asio::awaitable<HttpReply> cancel_order(Rest& rest, const std::string& order_id, const std::string& ticker);
 
+// Pushes a resting order's expiry to `expire_s`, keeping its price, size and place in the queue (kalshi_json.hpp). The
+// ticker in the body routes it to the order's shard. Never throws; check the reply.
+asio::awaitable<HttpReply> amend_expiry(Rest& rest, const Order& o, int64_t expire_s);
+
+// Kalshi's exchange status: true when trading is active, nullopt if it couldn't be read.
+asio::awaitable<std::optional<bool>> trading_active(Rest& rest);
+
 // Order groups (kalshi_json.hpp). A request on an existing group must name its shard. These never throw except
 // list_groups; check the replies.
 asio::awaitable<HttpReply> create_group(Rest& rest, int64_t contracts, int64_t shard);
