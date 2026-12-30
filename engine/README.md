@@ -177,8 +177,15 @@ build/kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --params
 - **Stop:** on waking, `--seconds` had passed, and the kill switch left nothing resting.
 - **`amend-test`:** passed all 7 steps the same afternoon. Kalshi's read host lagged its trading host by about 0.4 seconds: an order just placed wasn't found yet, and an amended one still showed its old expiry, so the test waits for both.
 
+**Second demo run (December 30, 17:46–19:46 UTC, three events).**
+- **Orders:** 33 orders, all accepted (80–114 ms, except one slow reply of 1.7 s).
+- **Renewals:** 67 expiry renewals, every one accepted in 77–119 ms. The longest order rested 12 minutes.
+- **One fill,** at a YES price of 11¢. The event took no more orders after it, Kalshi's position (−1 YES) and cash (−89¢) matched the journal, and the marks came in at 10, 60 and 300 seconds: p₁ 10.8%, 6.2% and 1.3%. It settled NO, +11¢.
+- **Cancels:** 31 by the quoter — 13 outbid, 10 margin, 7 while the account or feed was reconnecting, 1 for stale books. The last order was canceled by the kill switch at the stop.
+- **Connections:** Kalshi's demo closed the WebSockets about 15 times in two hours; each reconnect took about a second. The journal agreed with Kalshi at all 120 checks.
+
 Not applied yet, as in `maker`: E1's index-move threshold and maximum quote age (Decision 82). L, the cancel latency in the margin, is still the 1-second placeholder until it is measured in production.
 
 ## Still to build
 
-Cancel-latency measurements from the server with its own trading key (Decision 88), daily balance reconciliation, the daily loss stop's bookkeeping (each event's result fed to the risk gate; it can't bind at one contract an event, since 24 losses of 98¢ are under $25), a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).
+Cancel-latency measurements from the server with its own trading key (Decision 88), daily balance reconciliation, E9-M's loss stops (Decision 80: $10 of realized loss in total or $3 in one New York day, either of which cancels everything and needs the owner to restart; the risk gate's limit is still the general $25 and nothing feeds it each event's result yet), a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).

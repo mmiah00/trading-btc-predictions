@@ -23,8 +23,17 @@ if (stage == "stage1") {
   if (any(got %in% sampled)) stop("stage 1's trades include events from the flow study's sample")
   v <- cheap_side_verdict(cheap_side_days(files, o), o)
   cat("b_cheap_side_maker, stage 1: events settling 2026-02-01 to 2026-11-01 outside the flow study's sample\n"); show(v)
-  saveRDS(c(v, list(run = format(Sys.time(), tz = "UTC", usetz = TRUE))), saved)
-  cat(if (v$pass) "Stage 1 passed: the November confirmation may run once (cheap_side.R november).\n" else "Stage 1 failed: the test stops here, and November stays unused.\n")
+  # Plateau checks (plan Decision 90): reported, not part of the registered pass rule.
+  pl <- cheap_side_plateau(cheap_side_plateau_days(files, o), o)
+  row <- function(x) cat(sprintf("  %-18s %+6.2f (%+.2f to %+.2f) cents  %s events  %s\n", as.character(x$group), 100 * x$estimate, 100 * x$low, 100 * x$high,
+                                 format(x$events, big.mark = ","), if (x$pass) "pass" else if (x$estimate > 0) "positive" else if (x$high < 0) "BELOW ZERO" else "negative"))
+  cat("\nPlateau checks (Decision 90; reported beside the verdict, not part of it)\nEach limit moved 20% either way, one at a time; each must pass the same rule:\n")
+  for (i in seq_len(nrow(pl$neighbors))) row(pl$neighbors[i, ])
+  cat("Calendar months (at least two-thirds positive, none entirely below zero):\n"); for (i in seq_len(nrow(pl$months))) row(pl$months[i, ])
+  cat("4-hour blocks of the settlement hour, New York time (at least two-thirds positive, none entirely below zero):\n"); for (i in seq_len(nrow(pl$hours))) row(pl$hours[i, ])
+  cat(if (pl$holds) "The plateau checks hold.\n" else "The plateau checks do not hold.\n")
+  saveRDS(c(v, list(run = format(Sys.time(), tz = "UTC", usetz = TRUE), plateau = pl)), saved)
+  cat(if (v$pass) "\nStage 1 passed: the November confirmation may run once (cheap_side.R november).\n" else "\nStage 1 failed: the test stops here, and November stays unused.\n")
 } else {
   if (!file.exists(saved) || !isTRUE(readRDS(saved)$pass)) stop("November runs only after stage 1 has passed")
   log <- read.csv(holdout, stringsAsFactors = FALSE)

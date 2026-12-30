@@ -79,3 +79,35 @@ test_that("stage 1 sums the slice by day from files, and the verdict needs the i
   win <- tibble(day = 1:30, events = 1, trades = 1, contracts = 100, profit = 1 + (1:30) %% 3)
   expect_true(cheap_side_verdict(win, modifyList(cheap_side_settings, list(draws = 200)))$pass)
 })
+
+test_that("plateau checks: each limit moved 20% either way, and the slice split by month and by settlement hour", {
+  nb <- cheap_side_neighbors()
+  expect_equal(names(nb), c("registered", "from 8 cents", "from 12 cents", "under 28 cents", "under 42 cents",
+                            "from 24 minutes", "from 36 minutes", "under 48 minutes", "under 72 minutes"))
+  expect_equal(nb[["under 42 cents"]]$high, .42); expect_equal(nb[["from 24 minutes"]]$left, c(24, 60)); expect_equal(nb[["under 72 minutes"]]$left, c(30, 72))
+  # A settles 10:00 New York time on March 2, B 20:00 on April 1. A's trade at 40c is only in "under 42 cents"; B's trade
+  # 70 minutes before is only in "under 72 minutes".
+  close <- c(t0 + 3600, t0 + 3600, day_ts("2026-04-02 00:00"), day_ts("2026-04-02 00:00"))
+  trades <- tibble(event = c("A", "A", "B", "B"), close, time = close - 60 * c(40, 40, 45, 70), contracts = c(10, 7, 5, 3),
+                   yes_price = c(.20, .40, .25, .20), taker_yes = TRUE, won = c(0, 0, 1, 0), block = FALSE)
+  f <- tempfile(fileext = ".parquet"); arrow::write_parquet(trades, f)
+  p <- cheap_side_plateau_days(f)
+  reg <- p$neighbors |> filter(variant == "registered") |> select(day, events, trades, profit, contracts)
+  expect_equal(reg, cheap_side_days(f))                                       # the registered slice, as stage 1 computes it
+  wide <- p$neighbors |> filter(variant == "under 42 cents"); expect_equal(sum(wide$contracts), 22); expect_equal(sum(wide$profit), 2 + 2.8 - 3.75)
+  late <- p$neighbors |> filter(variant == "under 72 minutes"); expect_equal(sum(late$contracts), 18)
+  expect_equal(p$months$month, c("2026-03", "2026-04")); expect_equal(p$months$profit, c(2, -3.75))
+  expect_equal(p$hours$hours, c("08-12", "20-24"))
+  pl <- cheap_side_plateau(p, modifyList(cheap_side_settings, list(draws = 50)))
+  expect_equal(as.character(pl$neighbors$group), names(nb)); expect_false(pl$holds)   # one month of two is positive
+
+  # Decision 90's group rule: two-thirds of groups positive, none with its interval entirely below zero.
+  win <- function(shift) tibble(day = 1:30, events = 1, trades = 1, contracts = 100, profit = shift + (1:30) %% 3 - 1)
+  q <- list(neighbors = bind_rows(lapply(names(nb), function(v) mutate(win(1), variant = v))),
+            months = bind_rows(mutate(win(1), month = "a"), mutate(win(1), month = "b"), mutate(win(-.1), month = "c")),
+            hours = bind_rows(mutate(win(1), hours = "00-04"), mutate(win(1), hours = "04-08"), mutate(win(1), hours = "08-12")))
+  o50 <- modifyList(cheap_side_settings, list(draws = 50))
+  expect_true(cheap_side_plateau(q, o50)$holds)                               # one month a little negative, interval across 0
+  q$months$profit[q$months$month == "c"] <- -2 - (1:30) %% 3 / 10
+  expect_false(cheap_side_plateau(q, o50)$holds)                              # that month's interval is entirely below 0
+})

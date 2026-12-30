@@ -22,6 +22,27 @@ No test has used data after 2026-11-01 (checked 2026-12-27: every saved forecast
 
 Every use is a row in `holdout.csv` (date, test, stretch, period, result), written when the run happens, pass or fail. Fitting the model that paper trading uses on all data (`model/fit.R`) is not a test, but it means a go-live check must refit without the go-live stretch.
 
+## Test ledger
+
+`tests.csv` has one row per registered test (plan Decision 89). The row is written when the test is registered, with its family, the family's size, and α, and is completed when the test runs. A family is the set of tests that would each, on passing, change the same thing. Its size is fixed when its first test is registered, and a test thought of later starts a new family. Within a family, Holm's step-down correction at one-sided α = 0.025 decides passes: sort the family's p-values from smallest, and the i-th smallest passes only if it and every smaller one is at most 0.025 / (size − i + 1). In R, `p.adjust(p, "holm", n = family_size)` gives `holm_p`, and a test passes when `holm_p` ≤ 0.025 and its own rule passes. Computing it before the whole family has run is safe: later results can only lower a test's `holm_p`, so a pass stands.
+
+The seven tests running on December 30, 2026 were registered before the ledger existed. They form one family, keep their own pass rules, and report `holm_p` alongside without it deciding anything.
+
+Pass rules registered from December 30 on include plateau checks (plan Decision 90): each threshold moved 20% either way must pass too, and in calendar months and 4-hour blocks of the settlement hour (New York time), at least two-thirds of groups must be positive with no group's interval entirely below zero. For these tests, a confirmation run only needs the same sign as the registered result.
+
+| Column | Meaning |
+|---|---|
+| `id` | The test's row in `features.csv` |
+| `registered` | When the definition and pass rule were fixed |
+| `family`, `family_size` | The family it is corrected within, and its size, fixed in advance |
+| `alpha` | One-sided level for the family (0.025, the same bar as a 95% interval excluding zero) |
+| `estimate`, `low`, `high` | The result and its 95% interval, in the test's own units |
+| `p` | One-sided p-value against no effect |
+| `holm_p` | Holm-adjusted p within the family |
+| `verdict` | pass, fail, or inconclusive under the test's own rule |
+| `confirmation` | The confirmation run's result, if any (also logged in `holdout.csv`) |
+| `run` | When the test ran |
+
 ## Status
 
 | Status | Meaning |

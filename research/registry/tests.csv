@@ -1,0 +1,8 @@
+"id","registered","family","family_size","alpha","estimate","low","high","p","holm_p","verdict","confirmation","run"
+"s_flow","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
+"s_depth_imbalance","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
+"s_flow_depth","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
+"s_lead","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
+"s_gap","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
+"b_longshot_maker","2026-12-28","registered before Decision 89",7,0.025,,,,,,"","",""
+"b_cheap_side_maker","2026-12-29","registered before Decision 89",7,0.025,,,,,,"","",""

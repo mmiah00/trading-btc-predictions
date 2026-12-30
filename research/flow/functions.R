@@ -92,10 +92,57 @@ cheap_side_days <- function(files, o = cheap_side_settings) {
       summarise(events = n_distinct(event), trades = n(), profit = sum(maker_profit * contracts), contracts = sum(contracts), .groups = "drop")   # profit first: it needs each trade's size
   })) |> group_by(day) |> summarise(across(everything(), sum), .groups = "drop")
 }
+# Plateau checks (plan Decision 90), added on 2026-12-30 before stage 1 ran. They are reported beside the registered
+# verdict and are not part of it, since the test was registered before the rule existed.
+#   threshold neighbors: each limit of the slice moved 20% either way, one at a time; each must pass the same rule
+#   event-disjoint groups: in calendar months and in 4-hour blocks of the settlement hour (both New York time), the
+#   average is above zero in at least two-thirds of the groups and no group's interval lies entirely below zero; no
+#   event falls in two groups of either split
+cheap_side_neighbors <- function(o = cheap_side_settings) {
+  n <- list(registered = o)
+  for (k in c("low", "high")) for (f in c(.8, 1.2)) { x <- o; x[[k]] <- round(o[[k]] * f, 2); n[[sprintf("%s %.0f cents", if (k == "low") "from" else "under", 100 * x[[k]])]] <- x }
+  for (j in 1:2) for (f in c(.8, 1.2)) { x <- o; x$left[j] <- o$left[j] * f; n[[sprintf("%s %g minutes", if (j == 1) "from" else "under", x$left[j])]] <- x }
+  n
+}
+# Sums per UTC day for every neighbor, and for the registered slice per day within each month and each hour block,
+# reading one file at a time.
+cheap_side_plateau_days <- function(files, o = cheap_side_settings) {
+  nb <- cheap_side_neighbors(o)
+  lo <- min(sapply(nb, `[[`, "low")); hi <- max(sapply(nb, `[[`, "high"))
+  l1 <- min(sapply(nb, function(x) x$left[1])); l2 <- max(sapply(nb, function(x) x$left[2]))
+  cols <- c("event", "close", "time", "contracts", "yes_price", "taker_yes", "won", "block")
+  sums <- function(x, ...) x |> group_by(...) |>
+    summarise(events = n_distinct(event), trades = n(), profit = sum(maker_profit * contracts), contracts = sum(contracts), .groups = "drop")
+  parts <- lapply(files, function(f) {
+    t <- score_trades(arrow::read_parquet(f, col_select = all_of(cols)))
+    left <- (t$close - t$time) / 60
+    t <- t[!t$block & t$taker_price >= lo & t$taker_price < hi & left >= l1 & left < l2, ] |> mutate(day = close %/% 86400)
+    u <- unique(t$close); ny <- as.POSIXlt(as.POSIXct(u, origin = "1970-01-01", tz = "UTC"), tz = "America/New_York")
+    t$month <- format(ny[match(t$close, u)], "%Y-%m")   # New York dates, as Kalshi names the events
+    t$hours <- sprintf("%02d-%02d", 4 * (ny$hour[match(t$close, u)] %/% 4), 4 * (ny$hour[match(t$close, u)] %/% 4) + 4)
+    reg <- t[in_cheap_side(t, o), ]
+    list(neighbors = bind_rows(lapply(names(nb), function(k) sums(t[in_cheap_side(t, nb[[k]]), ], day) |> mutate(variant = k))),
+         months = sums(reg, month, day), hours = sums(reg, hours, day))
+  })
+  add_up <- function(x, ...) bind_rows(x) |> group_by(...) |> summarise(across(c(events, trades, profit, contracts), sum), .groups = "drop")
+  list(neighbors = add_up(lapply(parts, `[[`, "neighbors"), variant, day), months = add_up(lapply(parts, `[[`, "months"), month, day),
+       hours = add_up(lapply(parts, `[[`, "hours"), hours, day))
+}
+# The verdicts: every neighbor through cheap_side_verdict, and each group's average with its day-resampled interval.
+cheap_side_plateau <- function(p, o = cheap_side_settings) {
+  spread_out <- function(g) mean(g$estimate > 0) >= 2 / 3 && all(g$high > 0)
+  nb <- cheap_side_neighbors(o)
+  each <- function(d, by) bind_rows(lapply(split(d, d[[by]]), function(x) as_tibble(cheap_side_verdict(x, o)) |> mutate(group = x[[by]][1])))
+  neighbors <- each(p$neighbors, "variant") |> mutate(group = factor(group, names(nb))) |> arrange(group)
+  months <- each(p$months, "month"); hours <- each(p$hours, "hours")
+  list(neighbors = neighbors, months = months, hours = hours,
+       holds = all(neighbors$pass) && spread_out(months) && spread_out(hours))
+}
+
 # The pass rule: the contract-weighted average above 0, with a 95% interval resampling whole UTC days above 0.
 cheap_side_verdict <- function(days, o = cheap_side_settings) {
   set.seed(1); b <- replicate(o$draws, { i <- sample.int(nrow(days), replace = TRUE); sum(days$profit[i]) / sum(days$contracts[i]) })
   est <- sum(days$profit) / sum(days$contracts); low <- unname(quantile(b, .025)); high <- unname(quantile(b, .975))
-  list(estimate = est, low = low, high = high, pass = est > 0 && low > 0, days = nrow(days), events = sum(days$events),
+  list(estimate = est, low = low, high = high, p = mean(b <= 0), pass = est > 0 && low > 0, days = nrow(days), events = sum(days$events),
        trades = sum(days$trades), contracts = sum(days$contracts))
 }
