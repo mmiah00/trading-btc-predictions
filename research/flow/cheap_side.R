@@ -1,0 +1,39 @@
+#!/usr/bin/env Rscript
+# Registered test b_cheap_side_maker (research/registry/features.csv, registered 2026-12-29): do resting orders filled
+# where the taker paid at least 10 and under 35 cents for its side, 30 to 60 minutes before settlement, earn at
+# settlement? The slice and the pass rule are in research/flow/functions.R (in_cheap_side, cheap_side_verdict).
+#   Rscript research/flow/cheap_side.R stage1     events settling February to October 2026 that are not in the flow
+#                                                 study's sample (research/flow/download.R --stage1)
+#   Rscript research/flow/cheap_side.R november   once, only after stage 1 passed; every event settling in November 2026,
+#                                                 the confirmation stretch, logged in research/registry/holdout.csv
+source("research/flow/functions.R"); o <- cheap_side_settings
+args <- commandArgs(trailingOnly = TRUE); stage <- if (length(args)) args[1] else ""
+dir <- file.path("data", "history"); saved <- file.path(dir, "cheap_side_stage1.rds"); holdout <- file.path("research", "registry", "holdout.csv")
+if (!stage %in% c("stage1", "november")) stop("say which stage: stage1 or november")
+show <- function(v) cat(sprintf("%s events on %d days, %s trades, %s contracts in the slice.\nResting order's profit per contract: %+.2f cents (%+.2f to %+.2f). %s\n",
+                                format(v$events, big.mark = ","), v$days, format(v$trades, big.mark = ","), format(round(v$contracts), big.mark = ","),
+                                100 * v$estimate, 100 * v$low, 100 * v$high, if (v$pass) "PASS" else "FAIL"))
+
+if (stage == "stage1") {
+  files <- list.files(file.path(dir, "kalshi_trades_stage1"), "\\.parquet$", full.names = TRUE)
+  if (!length(files)) stop("no stage 1 trades: run research/flow/download.R --stage1")
+  sampled <- unique(unlist(lapply(list.files(file.path(dir, "kalshi_trades"), "\\.parquet$", full.names = TRUE),
+                                  function(f) unique(arrow::read_parquet(f, col_select = "event")$event))))
+  got <- unique(unlist(lapply(files, function(f) unique(arrow::read_parquet(f, col_select = "event")$event))))
+  if (any(got %in% sampled)) stop("stage 1's trades include events from the flow study's sample")
+  v <- cheap_side_verdict(cheap_side_days(files, o), o)
+  cat("b_cheap_side_maker, stage 1: events settling 2026-02-01 to 2026-11-01 outside the flow study's sample\n"); show(v)
+  saveRDS(c(v, list(run = format(Sys.time(), tz = "UTC", usetz = TRUE))), saved)
+  cat(if (v$pass) "Stage 1 passed: the November confirmation may run once (cheap_side.R november).\n" else "Stage 1 failed: the test stops here, and November stays unused.\n")
+} else {
+  if (!file.exists(saved) || !isTRUE(readRDS(saved)$pass)) stop("November runs only after stage 1 has passed")
+  log <- read.csv(holdout, stringsAsFactors = FALSE)
+  if (any(log$test == "b_cheap_side_maker")) stop("November has already been used for b_cheap_side_maker")
+  files <- list.files(file.path(dir, "kalshi_trades_november"), "\\.parquet$", full.names = TRUE)
+  if (!length(files)) stop("no November trades: download.R needs a November option first (markets settled after the 2026-11-23 cutoff use the live endpoints)")
+  v <- cheap_side_verdict(cheap_side_days(files, o), o)
+  cat("b_cheap_side_maker, November confirmation\n"); show(v)
+  write.table(data.frame(date = format(Sys.Date()), test = "b_cheap_side_maker", stretch = "confirmation", period = "2026-11-01 to 2026-11-30",
+                         result = sprintf("%s: %+.2f cents per contract (%+.2f to %+.2f)", if (v$pass) "pass" else "fail", 100 * v$estimate, 100 * v$low, 100 * v$high)),
+              holdout, sep = ",", append = TRUE, row.names = FALSE, col.names = FALSE, qmethod = "double")
+}

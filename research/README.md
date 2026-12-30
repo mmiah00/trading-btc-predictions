@@ -65,6 +65,8 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/maker/shadow_report.R`: E9-M's shadow quoting so far: fill rates and markouts (below)
 - `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
 - `Rscript research/ladder/ladder.R`: experiment E4, whether a strike priced out of line with its neighbours pays (below)
+- `Rscript research/spike/spike.R`: the spike study, whether Kalshi's prices or width overshoot after a sharp BTC move (below)
+- `Rscript research/flow/flow.R`: the flow study, which takers lose money on KXBTCD and so which trades a resting order wants to meet (below)
 - `research/backtest/backtest.ipynb`: the backtest notebook: what paper trading's rule made, its hit rate, and how accurate the model's chances are (below)
 
 Converter tests: `Rscript research/convert/tests/test_decode.R`
@@ -255,6 +257,39 @@ Rscript research/maker/shadow_report.R
 It shows, for a generous and a strict fill assumption: the share of hours that filled (E9-M needs about a quarter), the markouts at 0, 10, 60 and 300 seconds and at settlement, by time left and session, fills that came while a cancel was in flight, and how orders ended. Markout for a sold YES is price − 100·p₁ in cents, with no maker fee. It is not pass or fail.
 
 Tests: `Rscript research/maker/tests/test_maker.R`
+
+## Spike study: after a sharp BTC move (exploration)
+
+`spike/spike.R` asks whether, after a sharp BTC move, Kalshi's prices go past fair value and come back (traders chasing long shots), whether Kalshi's width stays too wide, and whether BTC itself gives part of the move back. It is an exploration of February to October 2026, not a registered test: it decided whether any of the three was worth registering and confirming on November. It uses data already downloaded: BTC minutes, the market test's one-minute candles and E9's. A jump is a 5-minute move of at least 3 (or 4, 5) standard deviations against the day before, the first in an hour, outside release hours. Such moves are common: 1.9% of minutes at 3 standard deviations, where a bell curve gives 0.27%.
+
+**Result (December 29, 2026): nothing to register** (registry rows `k_spike_overshoot`, `k_spike_width`, `d_spike_reversal`).
+- **Kalshi's center never goes past fair value.** A minute after a 3 standard deviation jump it is 0.024 of its widths behind (−0.034 to −0.015, 290 jumps), against 0.014 after quiet minutes, and it catches up over about 10 minutes.
+- **Long shots aren't extra overpriced after a jump.** A minute after an upward jump, selling YES at the ask on strikes priced 2 to 35¢ made +2.44¢ at settlement (−0.73 to +5.31), against +1.89¢ (+1.28 to +2.50) after quiet minutes, and −0.12¢ after 4 standard deviation jumps. Their mids fall faster in the next few minutes, but the settlement doesn't bear out a higher price. So a markout against the mid would flatter a resting order here; E9-M scores against p₁.
+- **Kalshi's width is right after a jump.** It widens by about a fifth, and the settlements spread out accordingly: a mean square of 1.00 to 1.11 in Kalshi's widths 1 to 5 minutes after, where a right width gives 1.00. Kalshi is too narrow only in the jump's own minute.
+- **BTC neither reverses nor continues reliably.** Over 6,383 hours, its move to the settlement in the jump's direction was −0.07 of a width after 3 standard deviation jumps (−0.16 to +0.02).
+
+Tests: `Rscript research/spike/tests/test_spike.R`
+
+## Flow study: who takes liquidity, and who loses (exploration)
+
+`flow/download.R` downloads every trade in every market that traded in the market test's 1,498 sampled hours (February to October 2026) from Kalshi's historical trades API, with the side the taker was on: 20,972,550 trades and 1.94 billion contracts, matching Kalshi's reported volume to 100.0% (about three and a half hours, 833 MB). `flow/flow.R` scores each trade at settlement: the taker's profit after Kalshi's fee, and the resting order's, which is the opposite before the fee (no maker fee on KXBTCD). Weighted by contracts; 95% intervals resample whole days. The groupings were fixed before the results: side, price paid, trade size, minutes before settlement, time of day, and after a BTC jump. It is an exploration, not a registered test.
+
+**Result (December 29, 2026):**
+- **Takers lose 1.30¢ per contract after fees (−1.46 to −1.14); resting orders earn +0.27¢ (+0.10 to +0.42).** Kalshi's fee takes most of what takers lose.
+- **Resting orders earn on the cheap side and lose on favorites.** Where the taker paid 10–35¢ for its side, resting orders made +0.9 to +1.6¢ at every time within the hour; where it paid 65¢ or more, they mostly lost, up to 1.5¢. This is the long-shot bias seen from the trades.
+- **Early trades are the least informed.** Resting orders made +0.52¢ (+0.18 to +0.89) 45 to 60 minutes before settlement, falling steadily to −0.09¢ in the last 5 minutes, and +1.15¢ (+0.49 to +1.80) on the 7% of contracts traded more than an hour ahead (the markets open up to a day early). On the cheap side: +1.28¢ 30 to 45 minutes before, +1.60¢ 45 to 60 minutes before, and +3.69¢ more than an hour ahead.
+- **No size, jump or session pocket to speak of.** Trades of every size lost about the same; trades after a BTC jump were like the rest. Evenings and weekends were a little better for resting orders (+0.56¢, +0.52¢) than US hours (+0.13¢) and overnight (−0.21¢).
+- **E9-M's slice** (takers buying YES at 3 to 20¢ on strikes above BTC's price, 60 to 10 minutes before): resting orders made +0.63¢ (−0.85 to +1.99). Selling at the ask at a random minute made about +1.9¢ in the spike study, so the fills that really happen keep about a third of that: being filled just before the price moves takes the rest.
+
+**Registered test `b_cheap_side_maker`** (December 29, 2026): resting orders filled where the taker paid at least 10 and under 35¢ for its side, 30 to under 60 minutes before settlement, earn more than 0 per contract at settlement, with a 95% interval resampling whole days above 0. On the sampled hours that slice made +1.46¢ (+0.49 to +2.45), flattered by having been picked after looking. Stage 1 runs on the roughly 4,900 other events settling February to October, whose trades no test has read; only if it passes does stage 2 run once on November (logged in `registry/holdout.csv`). A pass at both leads to a registered maker test that quotes the cheap side early in the hour; it trades nothing by itself.
+
+```bash
+Rscript research/flow/download.R --stage1       # every other event settling February to October (about ten hours)
+Rscript research/flow/cheap_side.R stage1       # the stage 1 verdict
+Rscript research/flow/cheap_side.R november     # once, only after stage 1 passed (needs November's trades downloaded)
+```
+
+The report loads every trade at once and peaks at about 7 GB of memory. Tests: `Rscript research/flow/tests/test_flow.R`
 
 ## E4: one strike out of line
 
