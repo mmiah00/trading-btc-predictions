@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
-# How often E9-M's loss stops (Decision 80: $3 of realized loss in one New York day, or $10 in total) would end its live
-# test by chance, from a day-block bootstrap over events settling February to October 2026 (plan Decision 91).
+# How often E9-M's loss stops would end its live test by chance, from a day-block bootstrap over events settling February
+# to October 2026 (plan Decision 91). Decision 80 registered $3 of realized loss in one New York day or $10 in total, each
+# a fail; Decision 93 made the $3 stop a pause until the next New York day, so only the $10 stop fails. Both are shown.
 #   Rscript research/robustness/e9m_stops.R
 # Exploration: it uses the longshot table (data/history/longshot_trades.rds, prices 30 minutes before each hourly
 # settlement), touches no held-out data, and changes no registered rule. Each simulated test runs 8 weeks or until 300
@@ -22,24 +23,29 @@ cat(sprintf("Candidates: %s events on %d New York days (%.1f a day), hours with 
 for (p in picks) cat(sprintf("  %-8s strike: average ask %.1f cents, YES won %.1f%%, profit per sale at a random moment %+.2f cents\n",
                              p, 100 * mean(cands[[p]]$ask), 100 * mean(cands[[p]]$won), 100 * mean(cands[[p]]$profit)))
 
-summarise_tests <- function(s) tibble(`fills a day` = mean(s$fills / pmax(s$days, 1)), `profit per fill` = sprintf("%+.2f", 100 * sum(s$profit) / sum(s$fills)),
-                                      `test days` = mean(s$days), `$3 day stop` = mean(s$day_stop), `$10 total stop` = mean(s$total_stop),
-                                      `either stop` = mean(s$day_stop | s$total_stop))
-pct <- function(d) mutate(d, across(c(`$3 day stop`, `$10 total stop`, `either stop`), ~ sprintf("%.1f%%", 100 * .x)),
-                          across(c(`fills a day`, `test days`), ~ round(.x, 1)))
+registered <- modifyList(o, list(day_pause = FALSE))   # Decision 80: the day stop fails the test too
+# s: tests under Decision 93 (day stop pauses); r: the same draws under Decision 80 as registered
+summarise_tests <- function(s, r) tibble(`fills a day` = mean(s$fills / pmax(s$days, 1)), `profit per fill` = sprintf("%+.2f", 100 * sum(s$profit) / sum(s$fills)),
+                                         `test days` = mean(s$days), `tests with a pause` = mean(s$paused > 0), `days paused` = mean(s$paused),
+                                         `fail ($10 stop)` = mean(s$fail), `fail as registered` = mean(r$fail))
+pct <- function(d) mutate(d, across(c(`tests with a pause`, `fail ($10 stop)`, `fail as registered`, any_of("fail, events shuffled")), ~ sprintf("%.1f%%", 100 * .x)),
+                          across(c(`fills a day`, `test days`, `days paused`), ~ round(.x, 1)))
 
-cat("\nCHANCE THAT A STOP ENDS THE TEST, IF E9-M WORKS AS THE HISTORY SAYS (random qualifying strike; whole days resampled)\n")
+cat("\nCHANCE THAT A STOP FAILS THE TEST, IF E9-M WORKS AS THE HISTORY SAYS (random qualifying strike; whole days resampled)\n")
+cat("Decision 93: a day reaching -$3 pauses until the next New York day, and -$10 in total fails. 'Fail as registered' is Decision 80, where -$3 in a day also failed.\n")
 main <- bind_rows(lapply(names(shifts), function(sh) bind_rows(lapply(rates, function(r) {
   a <- tilt_for(c0, shifts[[sh]])
   d <- simulate_tests(c0, r, a, "days", o); e <- simulate_tests(c0, r, a, "events", o)
-  summarise_tests(d) |> mutate(`fill rate` = r, `adverse selection` = sh, `either, events shuffled` = sprintf("%.1f%%", 100 * mean(e$day_stop | e$total_stop)),
-                               .before = 1)
+  summarise_tests(d, simulate_tests(c0, r, a, "days", registered)) |>
+    mutate(`fill rate` = r, `adverse selection` = sh, .before = 1) |> mutate(`fail, events shuffled` = mean(e$fail))
 }))))
 print(as.data.frame(pct(main)), row.names = FALSE)
 
 cat("\nBY WHICH STRIKE E9-M JOINS (fill rate 0.5, adverse selection 1.3 cents)\n")
-by_pick <- bind_rows(lapply(picks, function(p) summarise_tests(simulate_tests(cands[[p]], .5, tilt_for(cands[[p]], .013), "days", o)) |>
-                              mutate(strike = p, .before = 1)))
+by_pick <- bind_rows(lapply(picks, function(p) {
+  a <- tilt_for(cands[[p]], .013)
+  summarise_tests(simulate_tests(cands[[p]], .5, a, "days", o), simulate_tests(cands[[p]], .5, a, "days", registered)) |> mutate(strike = p, .before = 1)
+}))
 print(as.data.frame(pct(by_pick)), row.names = FALSE)
 
 cat("\nSTOPS SET BY THE BOOTSTRAP (Decision 91's rule; random strike, adverse selection 1.3 cents)\n")

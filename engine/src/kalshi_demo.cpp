@@ -11,7 +11,9 @@
 #include "rest.hpp"
 #include "risk.hpp"
 #include "sync.hpp"
+#include "reconcile.hpp"
 #include "schedule.hpp"
+#include "stops.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -48,7 +50,11 @@ static const char* usage =
     "  book-test                       the engine's own book feed: markets added, the relayed index, books against\n"
     "                                  REST, our 1c bid seen on it, a lost message and a dropped connection repaired\n"
     "  amend-test                      E9-M's expiry renewal: a 1c bid that won't fill, its expiry pushed out by an\n"
-    "                                  amend (same order, still resting past its first expiry), then canceled\n";
+    "                                  amend (same order, still resting past its first expiry), then canceled\n"
+    "  result-test                     the loss stops' inputs against Kalshi's settlement records (no orders): each\n"
+    "                                  settled market's result as GET /markets gives it, and what the stops make of it\n"
+    "  cash-test                       the cash check on the whole history of shard 2 (no orders): from $0, Kalshi's\n"
+    "                                  transfers, fills and settlements must explain the cash there now\n";
 
 static constexpr int64_t kxbtcd_shard = 2;
 
@@ -1567,6 +1573,116 @@ static std::pair<std::string, int64_t> order_expiry(const std::string& body) {
 
 // E9-M's expiry renewal (quote_loop.hpp), end to end on the demo exchange. Play money: a 1c bid on a strike far from
 // the money, which doesn't fill, then canceled. About 80 seconds.
+// The loss stops' inputs (stops.hpp) against Kalshi's own records, sending no orders. For the account's latest settled
+// markets: the result GET /markets gives (what QuoteLoop reads) must be the settlement's, Kalshi's revenue must be $1 a
+// contract on the side that won (what event_result assumes), and event_result, given the contracts at their average
+// price, must make what Kalshi's settlement made.
+static asio::awaitable<int> result_test(App& a) {
+    Run run;
+    const HttpReply r = co_await a.rest.call(http::verb::get, "/portfolio/settlements?limit=50");
+    const std::vector<Settlement> list = http_ok(r) ? parse_settlements(r.body, nullptr) : std::vector<Settlement>{};
+    run.step("1. settlements read", http_ok(r) && !list.empty(),
+             http_ok(r) ? std::to_string(list.size()) + " settled markets on the account" : "HTTP " + std::to_string(r.status));
+    if (list.empty()) co_return run.report();
+    std::printf("\n%-34s %-7s %-7s %9s %9s %9s %9s  %s\n", "market", "result", "GET", "contracts", "cost", "revenue", "made", "event_result");
+    int checked = 0, results_ok = 0, revenue_ok = 0, formula_ok = 0, formula_n = 0;
+    for (const Settlement& s : list) {
+        if (checked >= 15) break;
+        if (s.yes_e2 == 0 && s.no_e2 == 0) continue;
+        ++checked;
+        const std::optional<MarketResult> m = co_await market_result(a.rest, s.ticker);
+        const std::optional<bool> w = m ? yes_won(*m) : std::nullopt;
+        const bool same = w && std::string(*w ? "yes" : "no") == s.result;
+        results_ok += same;
+        const int64_t payout_e6 = w ? (*w ? s.yes_e2 : s.no_e2) * 10'000 : -1;
+        revenue_ok += payout_e6 == s.revenue_e6;
+        // event_result on the same contracts, one side held at its average price, when that is a whole e4 price
+        std::string er = "-";
+        const bool yes_side = s.yes_e2 > 0;
+        const int64_t n = yes_side ? s.yes_e2 : s.no_e2, cost = yes_side ? s.yes_cost_e6 : s.no_cost_e6;
+        if (w && (s.yes_e2 == 0 || s.no_e2 == 0) && cost % n == 0 && s.fee_e6 % 100 == 0) {
+            Orders o;
+            Intent i;
+            i.client_id = "check";
+            i.ticker = s.ticker;
+            i.event = s.event;
+            i.side = yes_side ? Buy::Yes : Buy::No;
+            i.price_e4 = cost / n;
+            i.count_e2 = n;
+            i.rest = true;
+            o.add(i, 1);
+            o.sent("check", 2);
+            o.created("check", "oid", n, 0, 3);
+            o.fill("t", "oid", "check", n, s.fee_e6 / 100, 4);
+            const std::optional<EventResult> e = event_result(o, s.event, {{s.ticker, *w}});
+            ++formula_n;
+            const bool ok = e && e->pnl_e6 == settlement_pnl_e6(s);
+            formula_ok += ok;
+            er = e ? signed_dollars(e->pnl_e6) + (ok ? " same" : " DIFFERENT") : "none";
+        }
+        std::printf("%-34s %-7s %-7s %9s %9s %9s %9s  %s\n", s.ticker.c_str(), s.result.c_str(),
+                    m ? (m->status + ":" + m->result).substr(0, 7).c_str() : "unread", money::count_str(n).c_str(),
+                    money::format(cost / 10'000, 2).c_str(), money::format(s.revenue_e6 / 10'000, 2).c_str(),
+                    signed_dollars(settlement_pnl_e6(s)).c_str(), er.c_str());
+    }
+    std::printf("\n");
+    run.step("2. GET /markets gives the settled result", checked > 0 && results_ok == checked,
+             std::to_string(results_ok) + " of " + std::to_string(checked) + " markets agree");
+    run.step("3. revenue is $1 a contract that won", checked > 0 && revenue_ok == checked,
+             std::to_string(revenue_ok) + " of " + std::to_string(checked) + " settlements");
+    run.step("4. event_result makes what Kalshi's settlement made", formula_n > 0 && formula_ok == formula_n,
+             std::to_string(formula_ok) + " of " + std::to_string(formula_n) + " settlements with one side at a whole price");
+    const auto one = co_await settlements_for(a.rest, list.front().ticker);
+    run.step("5. settlements for one market", one && !one->empty() && std::all_of(one->begin(), one->end(), [&](const Settlement& s) {
+                 return s.ticker == list.front().ticker; }),
+             one ? std::to_string(one->size()) + " for " + list.front().ticker : "unreadable");
+    co_return run.report();
+}
+
+// The cash check (reconcile.hpp) on the whole history of shard 2, sending no orders: starting from $0 before anything
+// reached the shard, Kalshi's own transfers, fills and settlements must add up to the cash on it now. Then the same
+// from a reading in the middle of that history, made up from the records before it.
+static asio::awaitable<int> cash_test(App& a) {
+    Run run;
+    const auto resting = co_await resting_at_kalshi(a.rest);
+    if (!resting.empty()) {
+        std::printf("%zu orders rest on the account: their cash may be held back, so the check would be off. Try when nothing rests.\n",
+                    resting.size());
+        co_return 1;
+    }
+    const std::optional<int64_t> cash = co_await shard_cash_e6(a.rest, kxbtcd_shard);
+    const int64_t now = wall_ns() / 1'000'000;
+    run.step("1. cash read", cash.has_value(), cash ? dollars4(*cash) + " on shard 2" : "unreadable");
+    if (!cash) co_return run.report();
+    const auto fills = co_await fills_since(a.rest, 0);
+    const auto settled = co_await settlements_since(a.rest, 0);
+    const auto moved = co_await transfers_since(a.rest, 0);
+    run.step("2. records read", true, std::to_string(fills.size()) + " fills, " + std::to_string(settled.size()) + " settlements, " +
+                                          std::to_string(moved.size()) + " transfers on the account");
+    for (const auto& t : moved)
+        std::printf("   transfer %s: %s shard %lld -> shard %lld, %s\n", t.status.c_str(), dollars4(t.amount_e6).c_str(), (long long)t.from_shard,
+                    (long long)t.to_shard, t.id.substr(0, 8).c_str());
+    const CashCheck all = reconcile_cash(CashBase{0, 0}, now, *cash, kxbtcd_shard, fills, settled, moved, {});
+    run.step("3. the whole history explains the cash", all.ok(), cash_summary(all, CashBase{0, 0}, kxbtcd_shard) +
+                                                                    (all.ok() ? "" : "; " + all.problems.front()));
+    // A reading made up at the middle fill: its cash is what the records before it add up to.
+    std::vector<int64_t> times;
+    for (const auto& f : fills)
+        if (f.exchange_index == kxbtcd_shard) times.push_back(f.ts_ms);
+    std::sort(times.begin(), times.end());
+    if (times.size() >= 2) {
+        const int64_t mid = times[times.size() / 2] - 1;
+        const CashCheck before = reconcile_cash(CashBase{0, 0}, mid, 0, kxbtcd_shard, fills, settled, moved, {});
+        const CashBase b{mid, before.expected_e6};
+        const CashCheck after = reconcile_cash(b, now, *cash, kxbtcd_shard, fills, settled, moved, {});
+        run.step("4. from a reading in the middle", after.ok() && before.fills + after.fills == all.fills,
+                 cash_summary(after, b, kxbtcd_shard));
+        const CashCheck off = reconcile_cash(b, now, *cash + 10'000, kxbtcd_shard, fills, settled, moved, {});
+        run.step("5. a cent too much is caught", !off.ok(), off.ok() ? "not caught" : off.problems.front());
+    }
+    co_return run.report();
+}
+
 static asio::awaitable<int> amend_test(App& a) {
     Run run;
     auto picks = co_await pick(a);
@@ -1662,6 +1778,8 @@ static asio::awaitable<int> run(App& a, std::vector<std::string> v) {
     if (c == "pause-test" && args.empty()) co_return co_await pause_test(a);
     if (c == "book-test" && args.empty()) co_return co_await book_test(a);
     if (c == "amend-test" && args.empty()) co_return co_await amend_test(a);
+    if (c == "result-test" && args.empty()) co_return co_await result_test(a);
+    if (c == "cash-test" && args.empty()) co_return co_await cash_test(a);
     std::fputs(usage, stderr);
     co_return 2;
 }

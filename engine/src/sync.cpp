@@ -1,6 +1,8 @@
 #include "sync.hpp"
 #include "schedule.hpp"
+#include <algorithm>
 #include <map>
+#include <stdexcept>
 
 namespace http = beast::http;
 using namespace std::chrono_literals;
@@ -68,17 +70,9 @@ asio::awaitable<std::vector<std::string>> sync_orders(Rest& rest, Ledger& ledger
     for (auto& cid : open)
         if (!co_await refresh(rest, ledger, cid)) misfits.push_back(cid);
     co_await sync_fills(rest, ledger);
-    // Forget events that settled more than 10 minutes ago, once nothing on them can still change.
-    std::map<std::string, bool> settled;
-    const int64_t now = wall_ns() / 1'000'000'000;
-    for (auto& [cid, o] : ledger.orders().all()) {
-        const int64_t close = event_close_s(o.intent.event);
-        const bool done = close && now > close + 600 && terminal(o.state);
-        auto it = settled.find(o.intent.event);
-        settled[o.intent.event] = (it == settled.end() ? true : it->second) && done;
-    }
-    for (auto& [event, done] : settled)
-        if (done) ledger.settled(event, wall_ns());
+    // Forget events that settled more than 10 minutes ago, once nothing on them can still change (stops.hpp).
+    for (const std::string& event : forgettable(ledger.orders(), ledger.results(), ledger.keeps_until_result(), wall_ns() / 1'000'000'000))
+        ledger.settled(event, wall_ns());
     co_return misfits;
 }
 
@@ -119,6 +113,82 @@ asio::awaitable<HttpReply> cancel_order(Rest& rest, const std::string& order_id,
 
 asio::awaitable<HttpReply> amend_expiry(Rest& rest, const Order& o, int64_t expire_s) {
     co_return co_await rest.call(http::verb::post, "/portfolio/events/orders/" + o.order_id + "/amend", amend_expiry_body(o, expire_s));
+}
+
+asio::awaitable<std::optional<int64_t>> shard_cash_e6(Rest& rest, int64_t shard) {
+    HttpReply r;
+    try {
+        r = co_await rest.call(http::verb::get, "/portfolio/balance");
+    } catch (const std::exception&) {
+        co_return std::nullopt;
+    }
+    if (!http_ok(r)) co_return std::nullopt;
+    co_return parse_shard_balance_e6(r.body, shard);
+}
+
+// Pages of a list from `path` (which has its query string), at most 20.
+template <typename T, typename Parse>
+static asio::awaitable<std::vector<T>> all_pages(Rest& rest, const std::string& path, Parse parse, const char* what) {
+    std::vector<T> out;
+    std::string cursor;
+    for (int page = 0; page < 20; ++page) {
+        auto r = co_await rest.call(http::verb::get, path + (cursor.empty() ? "" : "&cursor=" + cursor));
+        if (!http_ok(r)) throw std::runtime_error(std::string("could not read ") + what + ": HTTP " + std::to_string(r.status));
+        for (auto& x : parse(r.body, &cursor)) out.push_back(std::move(x));
+        if (cursor.empty()) break;
+    }
+    co_return out;
+}
+
+asio::awaitable<std::vector<FillUpdate>> fills_since(Rest& rest, int64_t since_ms) {
+    const int64_t from_s = std::max<int64_t>(0, since_ms / 1000 - 86400);
+    co_return co_await all_pages<FillUpdate>(rest, "/portfolio/fills?limit=1000&min_ts=" + std::to_string(from_s), parse_fills_list, "fills");
+}
+
+asio::awaitable<std::vector<Settlement>> settlements_since(Rest& rest, int64_t since_ms) {
+    const int64_t from_s = std::max<int64_t>(0, since_ms / 1000 - 86400);
+    co_return co_await all_pages<Settlement>(rest, "/portfolio/settlements?limit=1000&min_ts=" + std::to_string(from_s), parse_settlements,
+                                             "settlements");
+}
+
+asio::awaitable<std::vector<Transfer>> transfers_since(Rest& rest, int64_t since_ms) {
+    // No time filter here; the list is newest first, so stop after a page that reaches a day before since_ms.
+    std::vector<Transfer> out;
+    std::string cursor;
+    for (int page = 0; page < 20; ++page) {
+        auto r = co_await rest.call(http::verb::get, "/portfolio/intra_exchange_instance_transfers?limit=500" +
+                                                         (cursor.empty() ? "" : "&cursor=" + cursor));
+        if (!http_ok(r)) throw std::runtime_error("could not read transfers: HTTP " + std::to_string(r.status));
+        bool older = false;
+        for (auto& t : parse_transfers(r.body, &cursor)) {
+            older = older || t.created_ms < since_ms - 86'400'000;
+            out.push_back(std::move(t));
+        }
+        if (cursor.empty() || older) break;
+    }
+    co_return out;
+}
+
+asio::awaitable<std::optional<MarketResult>> market_result(Rest& rest, const std::string& ticker) {
+    HttpReply r;
+    try {
+        r = co_await rest.call(http::verb::get, "/markets/" + ticker);
+    } catch (const std::exception&) {
+        co_return std::nullopt;
+    }
+    if (!http_ok(r)) co_return std::nullopt;
+    co_return parse_market_result(r.body);
+}
+
+asio::awaitable<std::optional<std::vector<Settlement>>> settlements_for(Rest& rest, const std::string& ticker) {
+    HttpReply r;
+    try {
+        r = co_await rest.call(http::verb::get, "/portfolio/settlements?limit=100&ticker=" + ticker);
+    } catch (const std::exception&) {
+        co_return std::nullopt;
+    }
+    if (!http_ok(r)) co_return std::nullopt;
+    co_return parse_settlements(r.body, nullptr);
 }
 
 asio::awaitable<std::optional<bool>> trading_active(Rest& rest) {

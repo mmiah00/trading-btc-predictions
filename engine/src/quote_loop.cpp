@@ -4,6 +4,8 @@
 #include "sync.hpp"
 #include <algorithm>
 #include <cctype>
+#include <limits>
+#include <map>
 #include <stdexcept>
 
 namespace http = beast::http;
@@ -25,11 +27,20 @@ std::string lower(std::string s) {
 }  // namespace
 
 QuoteLoop::QuoteLoop(asio::io_context& io, Rest& rest, Ledger& ledger, Account& account, Quoter quoter, RiskGate gate,
-                     const std::string& log_path)
-    : io_(io), rest_(rest), ledger_(ledger), account_(account), quoter_(std::move(quoter)), gate_(std::move(gate)), timer_(io) {
+                     const std::string& log_path, StopSettings stops)
+    : io_(io), rest_(rest), ledger_(ledger), account_(account), quoter_(std::move(quoter)), gate_(std::move(gate)), timer_(io),
+      stop_set_(stops), results_timer_(io) {
     file_ = std::fopen(log_path.c_str(), "a");
     if (!file_) throw std::runtime_error("cannot open the quote log " + log_path);
     if (std::ftell(file_) == 0) write(kQuoteLogHeader);
+    ledger_.keep_until_result(true);   // the stops must see every filled event's result
+    // The risk gate's daily stop counts today's results recorded before a restart, in the order they settled.
+    const int64_t now_s = now_ms() / 1000;
+    std::vector<std::pair<int64_t, int64_t>> today;   // close, cents
+    for (const auto& [event, r] : ledger_.results())
+        if (ny_day(r.close_s) == ny_day(now_s)) today.push_back({r.close_s, r.pnl_e6 / 10'000});
+    std::sort(today.begin(), today.end());
+    for (const auto& [close, c] : today) gate_.realized(c, close);
 }
 
 QuoteLoop::~QuoteLoop() {
@@ -42,8 +53,81 @@ void QuoteLoop::write(const std::string& line) {
 }
 
 void QuoteLoop::start() {
-    ++tasks_;
+    tasks_ += 2;
     asio::co_spawn(io_, status_loop(), asio::detached);
+    asio::co_spawn(io_, results_loop(), asio::detached);
+}
+
+asio::awaitable<void> QuoteLoop::results_loop() {
+    while (!stopping_) {
+        try {
+            for (const auto& [event, close] : unresolved(ledger_.orders(), ledger_.results(), now_ms() / 1000)) {
+                if (stopping_) break;
+                co_await resolve(event);
+            }
+        } catch (const std::exception& e) {
+            say(std::string("results could not be looked up: ") + e.what());
+        }
+        results_timer_.expires_after(20s);
+        try {
+            co_await results_timer_.async_wait(asio::use_awaitable);
+        } catch (const std::exception&) {
+        }
+    }
+    --tasks_;
+}
+
+asio::awaitable<void> QuoteLoop::resolve(const std::string& event) {
+    // Wait until nothing on the event can still change: every order ended.
+    for (const auto& [cid, o] : ledger_.orders().all())
+        if (o.intent.event == event && !terminal(o.state)) co_return;
+    std::map<std::string, bool> won;
+    for (const std::string& ticker : filled_tickers(ledger_.orders(), event)) {
+        const std::optional<MarketResult> m = co_await market_result(rest_, ticker);
+        const std::optional<bool> w = m ? yes_won(*m) : std::nullopt;
+        if (!w) co_return;   // not determined yet, or unreadable: next time
+        won[ticker] = *w;
+    }
+    if (ledger_.results().count(event)) co_return;   // recorded meanwhile
+    const std::optional<EventResult> r = event_result(ledger_.orders(), event, won);
+    if (!r) co_return;
+    ledger_.result(event, *r, wall_ns());
+    gate_.realized(r->pnl_e6 / 10'000, r->close_s);
+    const StopState st = stop_state(ledger_.results(), {}, now_ms() / 1000, stop_set_);
+    const std::string summary = signed_dollars(r->pnl_e6) + "; today " + signed_dollars(st.day_e6) + ", in total " + signed_dollars(st.total_e6);
+    QuoteNote n;
+    n.ms = now_ms();
+    n.event = event;
+    n.what = "result";
+    n.ticker = won.begin()->first;
+    n.price_e4 = -1;
+    n.p1 = n.center = std::numeric_limits<double>::quiet_NaN();
+    n.detail = summary + " (" + r->detail + ")";
+    write(quote_log_line(n));
+    say("result of " + event + ": " + summary + " (" + r->detail + ")");   // a new result: the stops are checked at the next tick
+}
+
+void QuoteLoop::check_stops(int64_t now) {
+    if (stop_known_ && ledger_.results().size() == stop_results_ && now - stop_checked_ms_ < 1000) return;
+    const StopState st = stop_state(ledger_.results(), unresolved(ledger_.orders(), ledger_.results(), now / 1000), now / 1000, stop_set_);
+    if (!stop_known_ || st.why != stop_.why) {
+        const std::string line = st.why.empty() ? "loss stops clear: today " + signed_dollars(st.day_e6) + ", in total " + signed_dollars(st.total_e6)
+                                                : "LOSS STOP: " + st.why;
+        say(line);
+        if (stop_known_ || !st.why.empty()) {   // the quote log gets every change, not the all-clear at the start
+            QuoteNote n;
+            n.ms = now;
+            n.what = st.stopped ? "stop" : st.paused ? "pause" : st.why.empty() ? "resume" : "wait";
+            n.price_e4 = -1;
+            n.p1 = n.center = std::numeric_limits<double>::quiet_NaN();
+            n.detail = line;
+            write(quote_log_line(n));
+        }
+    }
+    stop_ = st;
+    stop_known_ = true;
+    stop_results_ = ledger_.results().size();
+    stop_checked_ms_ = now;
 }
 
 asio::awaitable<void> QuoteLoop::status_loop() {
@@ -72,8 +156,17 @@ void QuoteLoop::tick(const Snapshot& s, bool feed_connected) {
         write(quote_log_line(n));
         say(n.what + " " + n.cid + " on " + n.ticker + (n.detail.empty() ? "" : " (" + n.detail + ")"));
     }
+    check_stops(now);
     if (busy_) return;
-    const QuoteGate g{account_.ready(), feed_connected, trading_.value_or(false) && now - trading_ms_ < 90'000};
+    if (stop_.stopped && !killed_) {
+        // The total stop: everything on the account canceled, and the account halted until the engine restarts.
+        killed_ = true;
+        busy_ = true;
+        const std::string why = "E9-M's total loss stop (" + signed_dollars(stop_.total_e6) + " realized)";
+        asio::co_spawn(io_, total_stop(why), asio::detached);
+        return;
+    }
+    const QuoteGate g{account_.ready(), feed_connected, trading_.value_or(false) && now - trading_ms_ < 90'000, stop_.why};
     const QuoteAction a = quoter_.decide(s, ledger_.orders(), g, now);
 
     std::string st = a.kind != QuoteAction::None ? std::string(action_name(a.kind)) + " " + a.cid
@@ -209,9 +302,20 @@ asio::awaitable<std::string> QuoteLoop::renew(const QuoteAction& a) {
     co_return "not renewed: " + reply_text(r);
 }
 
+asio::awaitable<void> QuoteLoop::total_stop(std::string why) {
+    try {
+        const CancelAll c = co_await account_.kill(why);
+        say("kill switch run for the total loss stop: " + std::to_string(c.left) + " orders left resting");
+    } catch (const std::exception& e) {
+        say(std::string("THE KILL SWITCH FAILED: ") + e.what());
+    }
+    busy_ = false;
+}
+
 asio::awaitable<bool> QuoteLoop::stop() {
     stopping_ = true;
     timer_.cancel();
+    results_timer_.cancel();
     while (busy_) co_await sleep_for(20ms);
     const CancelAll c = co_await cancel_all(rest_, ledger_);
     say("stopping: cancel-all HTTP " + std::to_string(c.http_status) + " in " + std::to_string(c.took_ms) + " ms, " +

@@ -83,6 +83,16 @@ bool Ledger::apply(const std::string& line) {
     if (k == "status") return orders_.status(str(e, "oid"), str(e, "cid"), str(e, "st"), num(e, "fill"), num(e, "remaining"), num(e, "kms"), ns);
     if (k == "fill") return orders_.fill(str(e, "tid"), str(e, "oid"), str(e, "cid"), num(e, "count"), num(e, "fee"), ns);
     if (k == "settled") { orders_.settled(str(e, "event")); return true; }
+    if (k == "cash") {
+        cash_[num(e, "shard")] = {num(e, "ms"), num(e, "cash")};
+        return true;
+    }
+    if (k == "result") {
+        const std::string event = str(e, "event");
+        if (results_.count(event)) return false;
+        results_[event] = EventResult{num(e, "close"), num(e, "pnl"), str(e, "detail")};
+        return true;
+    }
     throw std::runtime_error("journal line of unknown kind: " + line);
 }
 
@@ -110,3 +120,15 @@ bool Ledger::fill(const std::string& tid, const std::string& oid, const std::str
     return record(head("fill", ns) + f("tid", tid) + f("oid", oid) + f("cid", cid) + f("count", count_e2) + f("fee", fee_e4) + "}");
 }
 void Ledger::settled(const std::string& event, int64_t ns) { record(head("settled", ns) + f("event", event) + "}"); }
+void Ledger::cash(int64_t shard, int64_t ms, int64_t cash_e6, const std::string& why, int64_t ns) {
+    record(head("cash", ns) + f("shard", shard) + f("ms", ms) + f("cash", cash_e6) + f("why", why) + "}");
+}
+std::optional<std::pair<int64_t, int64_t>> Ledger::cash_base(int64_t shard) const {
+    const auto it = cash_.find(shard);
+    if (it == cash_.end()) return std::nullopt;
+    return it->second;
+}
+bool Ledger::result(const std::string& event, const EventResult& r, int64_t ns) {
+    if (results_.count(event)) return false;
+    return record(head("result", ns) + f("event", event) + f("close", r.close_s) + f("pnl", r.pnl_e6) + f("detail", r.detail) + "}");
+}

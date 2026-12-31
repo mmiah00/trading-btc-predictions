@@ -5,8 +5,8 @@
 // never more than one request in flight.
 //
 // Per event: at most one order resting or in flight, and none after a fill (one contract per event, plan Section 12).
-// A resting order is canceled as soon as the rule (cancel_reason), the schedule, an exchange pause, the feed or the
-// account says so. Its expiry, 60 seconds ahead and never past the 10-minute cutoff, is renewed by an expiry-only
+// A resting order is canceled as soon as the loss stops (stops.hpp), the rule (cancel_reason), the schedule, an
+// exchange pause, the feed or the account says so. Its expiry, 60 seconds ahead and never past the 10-minute cutoff, is renewed by an expiry-only
 // amend, which keeps its place in the queue: if the engine dies, Kalshi drops the order within a minute. An order that
 // is sent, unanswered or being canceled is waited on, since it might have filled. After an order ends unfilled the
 // next waits `retry_ms`, and an event takes at most `max_orders`.
@@ -44,6 +44,7 @@ struct QuoteGate {
     bool account_ready = false;   // Account::ready(): connected, checked, nothing unexplained, not halted
     bool feed_connected = false;  // the market feed's WebSocket
     bool trading_active = false;  // Kalshi's exchange status, read recently
+    std::string stop;             // E9-M's loss stops (stops.hpp): what stops quotes, "" when nothing does
 };
 
 struct QuoteAction {

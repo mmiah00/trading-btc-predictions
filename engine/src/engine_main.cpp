@@ -27,8 +27,10 @@
 //          --journal FILE    the order journal (ledger.hpp), replayed at start
 //          --releases FILE   research/calendar/releases.csv: no quotes in hours with a scheduled release
 //          --quote-log FILE  one CSV line per order action and change (default quote_log.csv beside the journal)
+//          --accept-cash     take shard 2's cash as it is at start: only after the owner has looked into a cash
+//                            difference the cash check found (account.hpp)
 // At start, and when it stops, it cancels every resting order on the account and deletes its order groups: the account
-// must be the engine's alone.
+// must be the engine's alone. E9-M's loss stops (stops.hpp) and the cash check (reconcile.hpp) run while it quotes.
 #include "feeds.hpp"
 #include "kalshi_book.hpp"
 #include "market_feed.hpp"
@@ -55,7 +57,7 @@ std::atomic<bool> stopping{false};
 struct Options {
     std::string data, params, params_log, tape, feed, key_dir, venue = "prod", journal, releases, quote_log;
     int64_t replay_ms = -1, seconds = -1;
-    bool print = false, quote = false;
+    bool print = false, quote = false, accept_cash = false;
 };
 
 std::optional<fs::file_time_type> mtime(const fs::path& p) {
@@ -158,6 +160,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--journal") o.journal = value();
         else if (a == "--releases") o.releases = value();
         else if (a == "--quote-log") o.quote_log = value();
+        else if (a == "--accept-cash") o.accept_cash = true;
         else if (a == "--seconds") o.seconds = std::stoll(value());
         else if (a == "--replay") {
             o.replay_ms = parse_iso(value());
@@ -175,6 +178,7 @@ Options parse(int argc, char** argv) {
         if (o.journal.empty() || o.releases.empty()) throw std::invalid_argument("--quote needs --journal and --releases");
         if (o.quote_log.empty()) o.quote_log = (fs::path(o.journal).parent_path() / "quote_log.csv").string();
     }
+    if (o.accept_cash && !o.quote) throw std::invalid_argument("--accept-cash goes with --quote");
     return o;
 }
 
@@ -264,6 +268,8 @@ int live_feed(const Options& o) {
         ledger = std::make_unique<Ledger>(o.journal);
         account = std::make_unique<Account>(io, tls, rest, &signer, *ledger);
         account->log = [](const std::string& l) { log_line("account: " + l); };
+        account->reconcile_cash = true;
+        account->accept_cash = o.accept_cash;
         QuoteSettings qs;
         if (o.venue == "demo") qs.daily_pause = std::make_pair(7 * 3600 + 45 * 60, 8 * 3600);
         Schedule schedule(load_releases(o.releases));
@@ -355,7 +361,7 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\nusage: kalshi_engine --feed kalshi --key-dir DIR [--venue prod|demo] | --feed recorder | "
                      "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n"
-                     "       [--quote --journal FILE --releases FILE [--quote-log FILE]]   (demo exchange only)\n";
+                     "       [--quote --journal FILE --releases FILE [--quote-log FILE] [--accept-cash]]   (demo exchange only)\n";
         return 2;
     }
     std::signal(SIGINT, [](int) { stopping = true; });

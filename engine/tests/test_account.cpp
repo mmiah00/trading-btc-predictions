@@ -3,6 +3,7 @@
 #include "account_state.hpp"
 #include "kalshi_json.hpp"
 #include "ledger.hpp"
+#include "reconcile.hpp"
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -279,6 +280,81 @@ int main() {
         CHECK(a.triggers()[0].find("found triggered by the check") != std::string::npos);
         a.set_groups({OrderGroup{"og-1", 100, 2, true, {}}});
         EQ(a.triggers().size(), size_t(1));   // the same trigger counts once
+    });
+
+    test("the cash check: fills, settlements and transfers in the window explain the cash, to $0.0001", [] {
+        // The fills list in Kalshi's format: E9-M's NO bid (a YES ask) at 89c, and a 1c YES bid with a fee.
+        const auto fills = parse_fills_list(R"({"fills":[
+            {"action":"sell","book_side":"ask","count_fp":"1.00","created_time":"2026-12-30T18:46:38.238505Z","exchange_index":2,
+             "fee_cost":"0.000000","fill_id":"f1","is_taker":false,"no_price_dollars":"0.8900","order_id":"o1","outcome_side":"no",
+             "ticker":"KXBTCD-26DEC3014-T48499.99","trade_id":"f1","yes_price_dollars":"0.1100"},
+            {"action":"buy","book_side":"bid","count_fp":"3.00","created_time":"2026-12-29T03:41:04Z","exchange_index":2,
+             "fee_cost":"0.001400","fill_id":"f2","no_price_dollars":"0.9900","order_id":"o2","outcome_side":"yes",
+             "ticker":"KXBTCD-26DEC2823-T51199.99","trade_id":"f2","yes_price_dollars":"0.0100"},
+            {"book_side":"bid","count_fp":"1.00","created_time":"2026-12-29T03:41:05Z","exchange_index":0,"fee_cost":"0",
+             "fill_id":"f3","no_price_dollars":"0.5000","order_id":"o3","outcome_side":"yes","ticker":"OTHER","yes_price_dollars":"0.5000"}],
+            "cursor":""})", nullptr);
+        EQ(fills.size(), size_t(3));
+        EQ(fills[0].outcome_side, std::string("no"));
+        EQ(fills[0].no_price_e4, int64_t(8900));
+        EQ(fills[0].exchange_index, int64_t(2));
+        EQ(fill_cash_e6(fills[0]), int64_t(-890'000));
+        EQ(fills[1].fee_e6, int64_t(1400));
+        EQ(fill_cash_e6(fills[1]), int64_t(-30'000 - 1400));
+        const auto settled = parse_settlements(R"({"settlements":[{"ticker":"KXBTCD-26DEC3014-T48499.99","event_ticker":"KXBTCD-26DEC3014",
+            "market_result":"no","yes_count_fp":"0.00","yes_total_cost_dollars":"0.0000","no_count_fp":"1.00","no_total_cost_dollars":"0.8900",
+            "revenue_dollars":"1.0000","fee_cost":"0.0000","settled_time":"2026-12-30T19:02:03Z","exchange_index":2}]})", nullptr);
+        const auto moved = parse_transfers(R"({"transfers":[{"amount":"25.0000","created_ts":1798411908,"destination":"event_contract",
+            "destination_exchange_shard":2,"source":"event_contract","source_exchange_shard":0,"status":"complete","transfer_id":"t1"},
+            {"amount":"5.0000","created_ts":1798411999,"destination":"event_contract","destination_exchange_shard":2,
+             "source":"event_contract","source_exchange_shard":0,"status":"failed","transfer_id":"t2"}]})", nullptr);
+        EQ(moved.size(), size_t(2));
+        EQ(moved[0].created_ms, int64_t(1798411908000));
+        EQ(moved[0].amount_e6, int64_t(25'000'000));
+        const int64_t now = 1798700000000;
+        // From nothing: $25 in, -$0.89 and -$0.0314 out, $1 back
+        const int64_t cash = 25'000'000 - 890'000 - 31'400 + 1'000'000;
+        CashCheck c = reconcile_cash(CashBase{0, 0}, now, cash, 2, fills, settled, moved, {});
+        CHECK(c.ok());
+        EQ(c.fills, 2);              // the shard-0 fill is another shard's
+        EQ(c.transfers, 1);          // the failed transfer moved nothing
+        EQ(c.settlements_e6, int64_t(1'000'000));
+        CHECK(reconcile_cash(CashBase{0, 0}, now, cash + 100, 2, fills, settled, moved, {}).ok());     // $0.0001: rounding
+        CashCheck off = reconcile_cash(CashBase{0, 0}, now, cash + 101, 2, fills, settled, moved, {});
+        CHECK(!off.ok());
+        CHECK(off.problems.front().find("unexplained") != std::string::npos);
+        // A window after the 89c fill and before its settlement: only the settlement
+        const int64_t mid = rfc3339_ms("2026-12-30T18:50:00Z");
+        CashCheck w = reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, {});
+        CHECK(w.ok());
+        EQ(w.fills, 0);
+        EQ(w.settlements, 1);
+        // The journal's result must match the settlement: +$0.11
+        std::map<std::string, EventResult> results{{"KXBTCD-26DEC3014", EventResult{0, 110'000, ""}}};
+        CHECK(reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, results).ok());
+        results["KXBTCD-26DEC3014"].pnl_e6 = 120'000;
+        CashCheck bad = reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, results);
+        CHECK(!bad.ok());
+        CHECK(bad.problems.front().find("the journal's result is +$0.12, Kalshi's settlements made +$0.11") != std::string::npos);
+        EQ(dollars4(-890'000), std::string("-$0.8900"));
+        EQ(dollars4(26'281'400), std::string("$26.2814"));
+        auto b = parse_shard_balance_e6(R"({"balance":10128,"balance_breakdown":[{"balance":"75.0000","exchange_index":0},
+            {"balance":"26.2814","exchange_index":2}]})", 2);
+        EQ(b, std::optional<int64_t>(26'281'400));
+    });
+
+    test("cash readings go in the journal and the latest per shard is replayed", [] {
+        Journal j;
+        {
+            Ledger l(j.path);
+            CHECK(!l.cash_base(2));
+            l.cash(2, 1000, 26'000'000, "first reading", 1);
+            l.cash(2, 5000, 26'281'400, "explained", 2);
+            l.cash(0, 6000, 75'000'000, "first reading", 3);
+        }
+        Ledger again(j.path);
+        EQ(again.cash_base(2), (std::optional<std::pair<int64_t, int64_t>>(std::make_pair(int64_t(5000), int64_t(26'281'400)))));
+        EQ(again.cash_base(0)->second, int64_t(75'000'000));
     });
 
     std::printf("%d of %d checks failed\n", failures, checks);

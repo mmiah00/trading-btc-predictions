@@ -23,7 +23,8 @@ asio::awaitable<bool> refresh(Rest& rest, Ledger& ledger, const std::string& cid
 asio::awaitable<int> sync_fills(Rest& rest, Ledger& ledger);
 
 // Every open order refreshed, then fills; events that settled more than 10 minutes ago, with nothing left open on
-// them, are forgotten. Returns the orders whose report didn't fit.
+// them, are forgotten (with Ledger::keep_until_result, those with fills only once their result is recorded). Returns
+// the orders whose report didn't fit.
 asio::awaitable<std::vector<std::string>> sync_orders(Rest& rest, Ledger& ledger);
 
 // Resting orders at Kalshi, ours or not.
@@ -45,6 +46,20 @@ asio::awaitable<HttpReply> amend_expiry(Rest& rest, const Order& o, int64_t expi
 
 // Kalshi's exchange status: true when trading is active, nullopt if it couldn't be read.
 asio::awaitable<std::optional<bool>> trading_active(Rest& rest);
+
+// One shard's cash to the micro-dollar; nullopt if unreadable. Never throws.
+asio::awaitable<std::optional<int64_t>> shard_cash_e6(Rest& rest, int64_t shard);
+// The account's fills, settlements and shard transfers from about `since_ms` on (a day earlier, since Kalshi's time
+// filters don't say what they filter on; reconcile_cash picks out its window). Throw if a page can't be read.
+asio::awaitable<std::vector<FillUpdate>> fills_since(Rest& rest, int64_t since_ms);
+asio::awaitable<std::vector<Settlement>> settlements_since(Rest& rest, int64_t since_ms);
+asio::awaitable<std::vector<Transfer>> transfers_since(Rest& rest, int64_t since_ms);
+
+// One market's status and result (GET /markets/{ticker}); nullopt if it couldn't be read. Never throws.
+asio::awaitable<std::optional<MarketResult>> market_result(Rest& rest, const std::string& ticker);
+// The account's settlements on one market (GET /portfolio/settlements?ticker=); nullopt if they couldn't be read.
+// Never throws.
+asio::awaitable<std::optional<std::vector<Settlement>>> settlements_for(Rest& rest, const std::string& ticker);
 
 // Order groups (kalshi_json.hpp). A request on an existing group must name its shard. These never throw except
 // list_groups; check the replies.

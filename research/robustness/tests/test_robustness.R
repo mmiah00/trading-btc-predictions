@@ -27,21 +27,31 @@ test_that("the tilt makes the share of won events among fills `shift` higher", {
 test_that("a stop fires when the day's or the run's realized loss reaches it, even if the day ends better", {
   go <- function(days, oo = o) { p <- unlist(days); run_test(p, as.numeric(p < 0), rep(seq_along(days), lengths(days)), 1, 0, oo) }
   # day 1: four losses of 90 cents (-3.60 by the fourth result), then +1; day 2: small wins
-  s <- go(list(c(-.9, -.9, -.9, -.9, 1), rep(.1, 5)))
+  fails <- modifyList(o, list(day_pause = FALSE))                                    # Decision 80 as registered
+  s <- go(list(c(-.9, -.9, -.9, -.9, 1), rep(.1, 5)), fails)
   expect_equal(unname(s["day_stop"]), 1); expect_equal(unname(s["total_stop"]), 0); expect_equal(unname(s["fills"]), 10)
+  expect_equal(unname(s["fail"]), 1); expect_equal(unname(s["paused"]), 0)
   expect_equal(unname(s["low_day"]), -3.6, tolerance = 1e-9); expect_equal(unname(s["profit"]), -2.1, tolerance = 1e-9)
+  # Decision 93: the day pauses after its fourth result, so the +1 never fills, and day 2 trades as usual
+  s <- go(list(c(-.9, -.9, -.9, -.9, 1), rep(.1, 5)))
+  expect_equal(unname(s["day_stop"]), 1); expect_equal(unname(s["paused"]), 1); expect_equal(unname(s["fail"]), 0)
+  expect_equal(unname(s["fills"]), 9); expect_equal(unname(s["profit"]), -3.1, tolerance = 1e-9)
+  # three bad days in a row: each pauses at -3.60, and the third crosses -10 in total, which fails the test
+  s <- go(rep(list(c(-.9, -.9, -.9, -.9, .5)), 3))
+  expect_equal(unname(s["paused"]), 3); expect_equal(unname(s["fills"]), 12); expect_equal(unname(s["fail"]), 1)
+  expect_equal(unname(s["low_total"]), -10.8, tolerance = 1e-9)
   s <- go(rep(list(c(-.9, -.9, -.9, .5)), 4))
   expect_equal(unname(s["day_stop"]), 0); expect_equal(unname(s["total_stop"]), 0)   # -2.2 a day: -8.8 after 4 days, -9.3 at worst
   expect_equal(unname(s["low_total"]), -9.3, tolerance = 1e-9)
   s <- go(rep(list(c(-.9, -.9, -.9, .5)), 5))
-  expect_equal(unname(s["total_stop"]), 1)                                           # -10.6 at day 5's second loss
+  expect_equal(unname(s["total_stop"]), 1); expect_equal(unname(s["fail"]), 1)       # -10.6 at day 5's second loss
   s <- go(list(c(.1, .1, .1, -.9, -.9, -.9, -.9)), modifyList(o, list(fills = 3)))
   expect_equal(unname(s["fills"]), 3); expect_equal(unname(s["day_stop"]), 0)          # the test ended at 3 fills
 })
 
 test_that("day blocks keep each day's hours together; shuffling keeps the day sizes", {
   c <- tibble(nyday = rep(c("d1", "d2"), c(3, 5)), profit = c(-1, -1, -1, rep(.1, 5)), won = c(1, 1, 1, rep(0, 5)))
-  small <- modifyList(o, list(days = 1, draws = 200, day_stop = 2.5))
+  small <- modifyList(o, list(days = 1, draws = 200, day_stop = 2.5, day_pause = FALSE))
   b <- simulate_tests(c, 1, 0, "days", small)
   expect_true(all(b$fills %in% c(3, 5))); expect_equal(mean(b$day_stop), mean(b$fills == 3))   # only day 1 trips it
   e <- simulate_tests(c, 1, 0, "events", small)

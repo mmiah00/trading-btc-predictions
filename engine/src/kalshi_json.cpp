@@ -148,7 +148,8 @@ std::optional<FillUpdate> parse_fill(const std::string& msg) {
     dom::element doc, m;
     if (!parse(msg, doc) || text(doc, "type") != "fill" || doc["msg"].get(m)) return std::nullopt;
     FillUpdate f{text(m, "trade_id"), text(m, "order_id"), text(m, "client_order_id"), text(m, "market_ticker"), text(m, "book_side"),
-                 fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms")};
+                 fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms"),
+                 "", 0, 0, -1};
     if (f.trade_id.empty() || f.order_id.empty()) return std::nullopt;
     return f;
 }
@@ -299,10 +300,16 @@ std::vector<FillUpdate> parse_fills_list(const std::string& body, std::string* c
     if (!parse(body, doc) || doc["fills"].get(fills)) return out;
     for (dom::element m : fills) {
         FillUpdate f{text(m, "trade_id"), text(m, "order_id"), text(m, "client_order_id"), text(m, "ticker"), text(m, "book_side"),
-                     fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms")};
+                     fixed(m, "count_fp", 2), fixed(m, "yes_price_dollars", 4), fixed(m, "fee_cost", 4), whole(m, "ts_ms"),
+                 "", 0, 0, -1};
         if (f.trade_id.empty()) f.trade_id = text(m, "fill_id");
         if (f.ticker.empty()) f.ticker = text(m, "market_ticker");
         if (!f.ts_ms) f.ts_ms = rfc3339_ms(text(m, "created_time"));
+        f.outcome_side = text(m, "outcome_side");
+        if (f.outcome_side.empty()) f.outcome_side = text(m, "side");
+        f.no_price_e4 = fixed(m, "no_price_dollars", 4);
+        f.fee_e6 = fixed(m, "fee_cost", 6);
+        if (int64_t x = 0; !m["exchange_index"].get_int64().get(x)) f.exchange_index = x;
         if (!f.trade_id.empty() && !f.order_id.empty()) out.push_back(std::move(f));
     }
     if (cursor) *cursor = text(doc, "cursor");
@@ -338,4 +345,79 @@ int64_t rfc3339_ms(const std::string& s) {
     }
     int64_t t = days_from_civil(y, unsigned(mo), unsigned(d)) * 86400 + h * 3600 + mi * 60 + sec - offset;
     return t * 1000 + ms;
+}
+
+std::optional<MarketResult> parse_market_result(const std::string& body) {
+    dom::element doc, m;
+    if (!parse(body, doc) || doc["market"].get(m)) return std::nullopt;
+    MarketResult r{text(m, "ticker"), text(m, "status"), text(m, "result")};
+    if (r.status.empty()) return std::nullopt;
+    return r;
+}
+
+std::optional<bool> yes_won(const MarketResult& m) {
+    if (m.status != "determined" && m.status != "amended" && m.status != "finalized") return std::nullopt;
+    if (m.result == "yes") return true;
+    if (m.result == "no") return false;
+    return std::nullopt;
+}
+
+std::vector<Settlement> parse_settlements(const std::string& body, std::string* cursor) {
+    std::vector<Settlement> out;
+    dom::element doc;
+    dom::array a;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc) || doc["settlements"].get_array().get(a)) return out;
+    for (dom::element m : a) {
+        Settlement st;
+        st.ticker = text(m, "ticker");
+        st.event = text(m, "event_ticker");
+        st.result = text(m, "market_result");
+        st.yes_e2 = fixed(m, "yes_count_fp", 2);
+        st.no_e2 = fixed(m, "no_count_fp", 2);
+        st.yes_cost_e6 = fixed(m, "yes_total_cost_dollars", 6);
+        st.no_cost_e6 = fixed(m, "no_total_cost_dollars", 6);
+        st.revenue_e6 = fixed(m, "revenue_dollars", 6);
+        st.fee_e6 = fixed(m, "fee_cost", 6);
+        st.settled_ms = rfc3339_ms(text(m, "settled_time"));
+        if (int64_t x = 0; !m["exchange_index"].get_int64().get(x)) st.exchange_index = x;
+        if (!st.ticker.empty()) out.push_back(st);
+    }
+    if (cursor) *cursor = text(doc, "cursor");
+    return out;
+}
+
+std::vector<Transfer> parse_transfers(const std::string& body, std::string* cursor) {
+    std::vector<Transfer> out;
+    dom::element doc;
+    dom::array a;
+    if (cursor) cursor->clear();
+    if (!parse(body, doc) || doc["transfers"].get_array().get(a)) return out;
+    for (dom::element m : a) {
+        Transfer t;
+        t.id = text(m, "transfer_id");
+        t.source = text(m, "source");
+        t.destination = text(m, "destination");
+        t.status = text(m, "status");
+        if (int64_t x = 0; !m["source_exchange_shard"].get_int64().get(x)) t.from_shard = x;
+        if (int64_t x = 0; !m["destination_exchange_shard"].get_int64().get(x)) t.to_shard = x;
+        t.amount_e6 = fixed(m, "amount", 6);
+        t.created_ms = whole(m, "created_ts") * 1000;
+        if (!t.id.empty()) out.push_back(t);
+    }
+    if (cursor) *cursor = text(doc, "cursor");
+    return out;
+}
+
+std::optional<int64_t> parse_shard_balance_e6(const std::string& body, int64_t exchange_index) {
+    dom::element doc;
+    dom::array a;
+    if (!parse(body, doc) || doc["balance_breakdown"].get_array().get(a)) return std::nullopt;
+    for (dom::element b : a) {
+        int64_t x = -1;
+        std::string_view v;
+        if (b["exchange_index"].get_int64().get(x) || x != exchange_index || b["balance"].get_string().get(v)) continue;
+        return money::parse(v, 6);
+    }
+    return std::nullopt;
 }

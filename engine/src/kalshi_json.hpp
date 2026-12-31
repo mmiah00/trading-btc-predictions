@@ -50,6 +50,10 @@ std::vector<OrderUpdate> parse_orders_list(const std::string& body, std::string*
 struct FillUpdate {
     std::string trade_id, order_id, client_order_id, ticker, book_side;
     int64_t count_e2 = 0, yes_price_e4 = 0, fee_e4 = 0, ts_ms = 0;
+    // From GET /portfolio/fills (checked December 30, 2026): the side whose contracts the fill gave (a NO bid, sent
+    // as a YES ask, fills with outcome_side "no" at no_price), the fee to the micro-dollar, and the exchange shard.
+    std::string outcome_side;
+    int64_t no_price_e4 = 0, fee_e6 = 0, exchange_index = -1;
 };
 // A fill WebSocket message: {"type": "fill", "msg": {...}}.
 std::optional<FillUpdate> parse_fill(const std::string& msg);
@@ -117,6 +121,41 @@ std::string transfer_body(int64_t from_shard, int64_t to_shard, int64_t cents, c
 std::optional<OrderUpdate> parse_order(const std::string& body);
 // GET /portfolio/fills. These carry no client_order_id; match them to our orders by order_id. Sets *cursor.
 std::vector<FillUpdate> parse_fills_list(const std::string& body, std::string* cursor);
+
+// GET /markets/{ticker} (Get Market, spec 3.43.0, checked December 30, 2026): {"market": {"status", "result", ...}}.
+// status is initialized, inactive, active, closed, determined, disputed, amended or finalized; result is "yes", "no",
+// "scalar", or "" before the market is determined. nullopt if unreadable.
+struct MarketResult { std::string ticker, status, result; };
+std::optional<MarketResult> parse_market_result(const std::string& body);
+// Whether YES won, once that counts: a "yes" or "no" result on a market that is determined, amended or finalized.
+// nullopt otherwise (not determined yet, or disputed).
+std::optional<bool> yes_won(const MarketResult& m);
+
+// GET /portfolio/settlements (Get Settlements, checked December 30, 2026): {"settlements": [...], "cursor"}, one per
+// settled market the account held, with counts as two-decimal strings and money as dollar strings. Sets *cursor.
+struct Settlement {
+    std::string ticker, event, result;   // result: market_result
+    int64_t yes_e2 = 0, no_e2 = 0;       // yes_count_fp, no_count_fp
+    int64_t yes_cost_e6 = 0, no_cost_e6 = 0, revenue_e6 = 0, fee_e6 = 0;   // yes/no_total_cost_dollars, revenue_dollars, fee_cost
+    int64_t settled_ms = 0, exchange_index = -1;
+};
+std::vector<Settlement> parse_settlements(const std::string& body, std::string* cursor);
+// What a settlement made: revenue less what the contracts cost and the fees, dollars x 1,000,000.
+inline int64_t settlement_pnl_e6(const Settlement& s) { return s.revenue_e6 - s.yes_cost_e6 - s.no_cost_e6 - s.fee_e6; }
+
+// GET /portfolio/intra_exchange_instance_transfers (Get Intra Account Transfers, checked December 30, 2026): cash moved
+// between exchange shards, newest first, {"transfers": [{"transfer_id", "source", "destination", "source_exchange_shard",
+// "destination_exchange_shard", "amount" (dollars), "status" (pending, complete, failed), "created_ts" (seconds)}],
+// "cursor"}. Sets *cursor ("" at the end).
+struct Transfer {
+    std::string id, source, destination, status;
+    int64_t from_shard = -1, to_shard = -1, amount_e6 = 0, created_ms = 0;
+};
+std::vector<Transfer> parse_transfers(const std::string& body, std::string* cursor);
+
+// GET /portfolio/balance: one shard's cash from balance_breakdown, to the micro-dollar ("26.2814"). nullopt if
+// unreadable or the shard isn't listed.
+std::optional<int64_t> parse_shard_balance_e6(const std::string& body, int64_t exchange_index);
 
 // "2026-12-27T21:30:10.123Z" as milliseconds since 1970 (0 if unreadable).
 int64_t rfc3339_ms(const std::string& s);

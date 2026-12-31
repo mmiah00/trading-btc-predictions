@@ -21,7 +21,7 @@ if(SANITIZE)
 endif()
 
 # The parts that need no network: money, timing rules, risk limits, order states and the journal, message formats.
-add_library(engine_core STATIC src/money.cpp src/schedule.cpp src/orders.cpp src/risk.cpp src/kalshi_json.cpp src/ledger.cpp
+add_library(engine_core STATIC src/money.cpp src/schedule.cpp src/orders.cpp src/risk.cpp src/stops.cpp src/reconcile.cpp src/kalshi_json.cpp src/ledger.cpp
             src/account_state.cpp)
 target_include_directories(engine_core PUBLIC src)
 target_link_libraries(engine_core PUBLIC ${SIMDJSON_LIB})

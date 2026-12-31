@@ -12,11 +12,17 @@
 //           `group_limit` contracts per window; deleted once the event has settled
 //   kill    the kill switch while running: the account halts until a person restarts the engine
 //
+//   cash    with reconcile_cash, the cash check (reconcile.hpp): at start, then about hourly while nothing rests, the
+//           shard's cash must be what Kalshi's fills, settlements and transfers since the last reading explain. A
+//           difference is checked again two minutes later; if it is still there, it stays until the engine restarts
+//           (and the start checks again from the same reading). With accept_cash, the start takes the cash as it is.
+//
 // ready() is the gate for new orders: connected, subscribed, checked since the last connect, nothing unexplained, no
 // order group triggered, and not halted. Outside the start, a difference must show in two checks in a row before it
 // counts, since a fill can reach Kalshi's positions a moment before the journal, or the reverse. Activity that isn't
 // the engine's (an order placed by hand) and a triggered group count at once, until the engine restarts.
 #include "account_state.hpp"
+#include "reconcile.hpp"
 #include "sync.hpp"
 #include "ws.hpp"
 #include <functional>
@@ -32,6 +38,8 @@ public:
 
     std::function<void(const std::string&)> log;   // each event, one line
     int64_t group_limit = 1;   // contracts per event and window: E9-M never holds more than one contract per event
+    bool reconcile_cash = false;   // the cash check; the quoting engine sets it
+    bool accept_cash = false;      // at start, take the shard's cash as it is: the owner has looked into a difference
 
     // The restart procedure. True when the account is ready to trade. With cancel_resting false (to watch an account
     // without touching it) resting orders and order groups are left alone.
@@ -54,6 +62,7 @@ public:
     const AccountState& state() const { return state_; }
     std::optional<int64_t> cash_cents() const { return cash_; }
     const std::vector<std::string>& problems() const { return problems_; }   // what the latest check found
+    const std::string& cash_problem() const { return cash_problem_; }        // a cash difference that stays
     int checks() const { return checks_; }
     const KalshiSocket& socket() const { return socket_; }
 
@@ -61,6 +70,7 @@ private:
     asio::awaitable<bool> check(bool definitive);
     asio::awaitable<void> keep_checking();
     asio::awaitable<void> delete_settled_groups(int64_t now_s);
+    asio::awaitable<void> check_cash(bool definitive);
     void spawn_check();   // a check in the background, counted in tasks_
     void say(const std::string& line) {
         if (log) log(line);
@@ -75,7 +85,8 @@ private:
     KalshiSocket socket_;
     std::optional<int64_t> cash_;
     std::vector<std::string> problems_, previous_;
-    std::string halted_;
+    std::string halted_, cash_problem_;
+    int64_t cash_checked_ms_ = 0, cash_retry_ms_ = 0;   // the last cash check, and a second look due after a difference
     std::set<std::string> making_;   // events whose group is being made
     bool checked_ = false, checking_ = false, started_ = false, stopping_ = false, check_pending_ = false;
     int checks_ = 0;

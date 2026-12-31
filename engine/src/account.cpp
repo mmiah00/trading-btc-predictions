@@ -139,6 +139,7 @@ asio::awaitable<bool> Account::check(bool definitive) {
         for (auto& d : state_.compare(now_s)) now.push_back(d);
         if (!cash_) now.push_back("cash on shard " + std::to_string(shard_) + " could not be read");
         co_await delete_settled_groups(now_s);
+        if (reconcile_cash && cash_problem_.empty()) co_await check_cash(definitive);
     } catch (const std::exception& e) {
         now.push_back(std::string("Kalshi's records could not be read: ") + e.what());
     }
@@ -152,6 +153,7 @@ asio::awaitable<bool> Account::check(bool definitive) {
     for (auto& f : state_.foreign()) counted.push_back("not the engine's: " + f);
     for (auto& t : state_.triggers()) counted.push_back(t + " (stays until the engine restarts)");
     if (!halted_.empty()) counted.push_back("halted by the kill switch: " + halted_);
+    if (!cash_problem_.empty()) counted.push_back("cash: " + cash_problem_ + " (stays until the engine restarts)");
     problems_ = counted;
     checked_ = subscribed && socket_.connected() && socket_.connections() == connection;
     ++checks_;
@@ -180,6 +182,51 @@ asio::awaitable<void> Account::delete_settled_groups(int64_t now_s) {
             state_.forget_group(g.id);
             say("order group " + g.id + " for " + g.event + " deleted (settled)");
         }
+    }
+}
+
+asio::awaitable<void> Account::check_cash(bool definitive) {
+    const int64_t now_ms = wall_ns() / 1'000'000;
+    if (!definitive && !(cash_retry_ms_ && now_ms >= cash_retry_ms_) && now_ms - cash_checked_ms_ < 55 * 60'000) co_return;
+    // Only with nothing on the book, so no cash is held back for orders.
+    for (const auto& [cid, o] : ledger_.orders().all())
+        if (!terminal(o.state)) co_return;
+    if (!(co_await resting_at_kalshi(rest_)).empty()) co_return;
+    const std::optional<int64_t> cash = co_await shard_cash_e6(rest_, shard_);
+    if (!cash) co_return;   // the check's own "cash could not be read" covers it
+    const int64_t at = wall_ns() / 1'000'000;
+    const auto base = ledger_.cash_base(shard_);
+    std::optional<CashCheck> c;
+    std::optional<CashBase> b;
+    if (base) {
+        b = CashBase{base->first, base->second};
+        const auto fills = co_await fills_since(rest_, b->ms);
+        const auto settled = co_await settlements_since(rest_, b->ms);
+        const auto moved = co_await transfers_since(rest_, b->ms);
+        c = ::reconcile_cash(*b, at, *cash, shard_, fills, settled, moved, ledger_.results());
+    }
+    cash_checked_ms_ = now_ms;
+    if (!c || (definitive && accept_cash)) {
+        const std::string why = c ? "accepted by the owner" : "first reading";
+        ledger_.cash(shard_, at, *cash, why, wall_ns());
+        say("cash check: " + why + ", " + dollars4(*cash) + " on shard " + std::to_string(shard_) +
+            (c ? " (" + cash_summary(*c, *b, shard_) + (c->ok() ? "" : "; " + c->problems.front()) + ")" : ""));
+        cash_retry_ms_ = 0;
+        co_return;
+    }
+    if (c->ok()) {
+        ledger_.cash(shard_, at, *cash, "explained", wall_ns());
+        say("cash check: " + cash_summary(*c, *b, shard_));
+        cash_retry_ms_ = 0;
+        co_return;
+    }
+    say("cash check: " + cash_summary(*c, *b, shard_));
+    for (const auto& p : c->problems) say("cash check: " + p);
+    if (definitive || cash_retry_ms_) {
+        cash_problem_ = c->problems.front() + (c->problems.size() > 1 ? " (and " + std::to_string(c->problems.size() - 1) + " more)" : "");
+    } else {
+        cash_retry_ms_ = now_ms + 120'000;   // a record may lag the cash: look again before stopping
+        say("cash check: looking again in 2 minutes");
     }
 }
 

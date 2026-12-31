@@ -53,6 +53,7 @@ bool Quoter::in_daily_pause(int64_t now_s) const {
 
 // Why no order may rest now, in the order checked; "" when nothing stops one.
 std::string Quoter::blocked(const Snapshot& s, const QuoteGate& g, int64_t now_ms) const {
+    if (!g.stop.empty()) return g.stop;   // first: the total stop also halts the account
     if (!g.account_ready) return "account not ready";
     if (!g.feed_connected) return "market feed disconnected";
     if (s.book_age_ms < 0 || s.book_age_ms > set_.max_book_age_ms) return "no book messages for over " + std::to_string(set_.max_book_age_ms / 1000) + " s";
@@ -113,6 +114,10 @@ QuoteAction Quoter::decide(const Snapshot& s, const Orders& orders, const QuoteG
     a.cid.clear();
 
     // Nothing live: may a new order go up in this event?
+    if (!g.stop.empty()) {
+        a.why = g.stop;
+        return a;
+    }
     if (s.event.empty()) {
         a.why = "no markets for this hour";
         return a;
