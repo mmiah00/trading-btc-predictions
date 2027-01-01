@@ -330,12 +330,17 @@ int main() {
         EQ(w.fills, 0);
         EQ(w.settlements, 1);
         // The journal's result must match the settlement: +$0.11
-        std::map<std::string, EventResult> results{{"KXBTCD-26DEC3014", EventResult{0, 110'000, ""}}};
+        Results results;
+        results["KXBTCD-26DEC3014"]["e9m"] = EventResult{0, 110'000, ""};
         CHECK(reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, results).ok());
-        results["KXBTCD-26DEC3014"].pnl_e6 = 120'000;
+        results["KXBTCD-26DEC3014"]["e9m"].pnl_e6 = 120'000;
         CashCheck bad = reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, results);
         CHECK(!bad.ok());
         CHECK(bad.problems.front().find("the journal's result is +$0.12, Kalshi's settlements made +$0.11") != std::string::npos);
+        // Two strategies on the event: their results together must match it
+        results["KXBTCD-26DEC3014"]["e9m"].pnl_e6 = 200'000;
+        results["KXBTCD-26DEC3014"]["e10m"] = EventResult{0, -90'000, ""};
+        CHECK(reconcile_cash(CashBase{mid, 24'078'600}, now, 25'078'600, 2, fills, settled, moved, results).ok());
         EQ(dollars4(-890'000), std::string("-$0.8900"));
         EQ(dollars4(26'281'400), std::string("$26.2814"));
         auto b = parse_shard_balance_e6(R"({"balance":10128,"balance_breakdown":[{"balance":"75.0000","exchange_index":0},

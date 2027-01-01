@@ -5,4 +5,5 @@
 "s_lead","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
 "s_gap","2026-12-27","registered before Decision 89",7,0.025,,,,,,"","",""
 "b_longshot_maker","2026-12-28","registered before Decision 89",7,0.025,,,,,,"","",""
-"b_cheap_side_maker","2026-12-29","registered before Decision 89",7,0.025,,,,,,"","",""
+"b_cheap_side_maker","2026-12-29","registered before Decision 89",7,0.025,1.49,0.91,2.04,0.0005,0.0035,"pass","pass: +1.94 (+0.60 to +3.20), November 2026","2026-12-31 17:01 UTC"
+"b_favorite_maker","2027-01-01","E10-M (registered 2027-01-01)",1,0.025,,,,,,"","",""

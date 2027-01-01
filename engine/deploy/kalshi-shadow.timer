@@ -1,5 +1,5 @@
 [Unit]
-Description=E9-M shadow quoting (schedule): 7 minutes past each hour, once Kalshi has published the results
+Description=E9-M and E10-M shadow quoting (schedule): 7 minutes past each hour, once Kalshi has published the results
 
 [Timer]
 OnCalendar=*:07

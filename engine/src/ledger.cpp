@@ -87,10 +87,18 @@ bool Ledger::apply(const std::string& line) {
         cash_[num(e, "shard")] = {num(e, "ms"), num(e, "cash")};
         return true;
     }
+    if (k == "basis") {
+        if (basis_) return false;
+        basis_ = num(e, "cents");
+        return true;
+    }
     if (k == "result") {
         const std::string event = str(e, "event");
-        if (results_.count(event)) return false;
-        results_[event] = EventResult{num(e, "close"), num(e, "pnl"), str(e, "detail")};
+        std::string strategy = str(e, "strategy");
+        if (strategy.empty()) strategy = "e9m";   // written before there were two strategies
+        if (has_result(results_, event, strategy)) return false;
+        results_[event][strategy] = EventResult{num(e, "close"), num(e, "pnl"), str(e, "detail")};
+        ++result_count_;
         return true;
     }
     throw std::runtime_error("journal line of unknown kind: " + line);
@@ -128,7 +136,12 @@ std::optional<std::pair<int64_t, int64_t>> Ledger::cash_base(int64_t shard) cons
     if (it == cash_.end()) return std::nullopt;
     return it->second;
 }
-bool Ledger::result(const std::string& event, const EventResult& r, int64_t ns) {
-    if (results_.count(event)) return false;
-    return record(head("result", ns) + f("event", event) + f("close", r.close_s) + f("pnl", r.pnl_e6) + f("detail", r.detail) + "}");
+bool Ledger::basis(int64_t cents, const std::string& why, int64_t ns) {
+    if (basis_) return false;
+    return record(head("basis", ns) + f("cents", cents) + f("why", why) + "}");
+}
+bool Ledger::result(const std::string& event, const std::string& strategy, const EventResult& r, int64_t ns) {
+    if (has_result(results_, event, strategy)) return false;
+    return record(head("result", ns) + f("event", event) + f("strategy", strategy) + f("close", r.close_s) + f("pnl", r.pnl_e6) +
+                  f("detail", r.detail) + "}");
 }

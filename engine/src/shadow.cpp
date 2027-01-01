@@ -83,10 +83,12 @@ ShadowQuoter::ShadowQuoter(FillModel model, const ShadowSettings& settings, int6
 ShadowOrder* ShadowQuoter::filled() { return filled_ < 0 ? nullptr : &orders_[size_t(filled_)]; }
 
 void ShadowQuoter::trade(const Trade& t) {
-    if (!live_ || filled_ >= 0 || !t.taker_yes || t.ticker != live_->ticker) return;
+    if (!live_ || filled_ >= 0 || t.ticker != live_->ticker) return;
     ShadowOrder& o = *live_;
-    if (t.ts_ms < o.live_ms || t.ts_ms >= o.dead_ms || t.yes_e4 < o.price_e4) return;
-    const bool through = t.yes_e4 > o.price_e4;
+    const bool ask = o.side == Buy::No;   // takers buying YES fill a YES ask; takers selling it fill a YES bid
+    if (t.taker_yes != ask) return;
+    if (t.ts_ms < o.live_ms || t.ts_ms >= o.dead_ms || (ask ? t.yes_e4 < o.price_e4 : t.yes_e4 > o.price_e4)) return;
+    const bool through = ask ? t.yes_e4 > o.price_e4 : t.yes_e4 < o.price_e4;
     if (through) ++o.trades_through;
     else ++o.trades_at, o.volume_at_e2 += t.count_e2;
     const bool fills = through || model_ == FillModel::generous || o.volume_at_e2 > o.ahead_e2;
@@ -100,7 +102,14 @@ void ShadowQuoter::trade(const Trade& t) {
     filled_ = int(orders_.size()) - 1;
 }
 
-void ShadowQuoter::tick(const Snapshot& s) {
+std::set<std::string> ShadowQuoter::held() const {
+    std::set<std::string> out;
+    if (live_) out.insert(live_->ticker);
+    if (filled_ >= 0) out.insert(orders_[size_t(filled_)].ticker);
+    return out;
+}
+
+void ShadowQuoter::tick(const Snapshot& s, const std::set<std::string>* taken) {
     if (s.settles_ms != summary_.settles_ms) return;
     const int64_t now = s.at_ms;
     if (summary_.event.empty()) summary_.event = s.event;
@@ -127,7 +136,8 @@ void ShadowQuoter::tick(const Snapshot& s) {
 
     const double delay = data_delay_s(s, set_.tick_s);
     if (live_ && live_->cancel_ms < 0) {
-        const std::string why = cancel_reason(s, live_->ticker, live_->price_e4, delay, set_.rule);
+        std::string why = cancel_reason(s, live_->ticker, live_->side, live_->price_e4, delay, set_.rule);
+        if (why.empty() && taken && taken->count(live_->ticker)) why = "taken";
         if (!why.empty()) {
             live_->cancel_ms = now;
             live_->dead_ms = now + int64_t(set_.rule.latency_s * 1000);
@@ -135,7 +145,8 @@ void ShadowQuoter::tick(const Snapshot& s) {
         }
     }
     if (!blocked.empty()) return;
-    const auto c = choose(s, delay, set_.rule);
+    if (any_in_range(s, set_.rule, taken)) ++summary_.ticks_in_range;
+    const auto c = choose(s, delay, set_.rule, taken);
     if (!c) return;
     ++summary_.ticks_candidate;
     if (live_) return;  // one order at a time, and none until a cancel has landed (it might have filled)
@@ -145,8 +156,9 @@ void ShadowQuoter::tick(const Snapshot& s) {
     o.id = next_id_++;
     o.ticker = v.market->ticker;
     o.strike = v.market->strike;
-    o.price_e4 = c->ask_e4;
-    o.ahead_e2 = c->ask_size_e2;
+    o.side = c->side;
+    o.price_e4 = c->yes_e4;
+    o.ahead_e2 = c->size_e2;
     o.decided_ms = now;
     o.live_ms = now + int64_t(set_.rule.latency_s * 1000);
     o.p1 = c->p1;
@@ -176,6 +188,14 @@ const char* const kOrdersHeader =
     "model,event,settles,order,ticker,strike,decided,live,price,ahead,p1,margin,delta,dollar_vol,delay,mean,width,"
     "center,tau,cancel,cancel_reason,dead,trades_at,volume_at,trades_through,fill,bid_before,ask_before,bid_after,"
     "ask_after,p1_fill,center_fill,p1_10,center_10,p1_60,center_60,p1_300,center_300,result\n";
+const char* const kOrdersHeaderMore =
+    "model,event,settles,order,ticker,strike,decided,live,price,ahead,p1,margin,delta,dollar_vol,delay,mean,width,"
+    "center,tau,cancel,cancel_reason,dead,trades_at,volume_at,trades_through,fill,bid_before,ask_before,bid_after,"
+    "ask_after,p1_fill,center_fill,p1_10,center_10,p1_60,center_60,p1_300,center_300,result,side\n";
+const char* const kEventsHeaderMore =
+    "model,event,settles,seconds_window,seconds_open,seconds_candidate,quotes,fill,blocked,seconds_in_range\n";
+const char* orders_header(const ShadowSettings& s) { return s.more_columns ? kOrdersHeaderMore : kOrdersHeader; }
+const char* events_header(const ShadowSettings& s) { return s.more_columns ? kEventsHeaderMore : kEventsHeader; }
 const char* const kTradesHeader = "model,event,order,ts,price,count,through,volume_at,ahead,filled\n";
 const char* const kEventsHeader =
     "model,event,settles,seconds_window,seconds_open,seconds_candidate,quotes,fill,blocked\n";
@@ -198,7 +218,9 @@ std::string order_rows(const ShadowQuoter& q) {
         r += "," + (f && o.before_fill.set ? cents(o.before_fill.bid_e4) + "," + cents(o.before_fill.ask_e4) : "NA,NA");
         r += "," + (f && o.after_fill.set ? cents(o.after_fill.bid_e4) + "," + cents(o.after_fill.ask_e4) : "NA,NA");
         r += "," + m(o.before_fill) + "," + m(o.after[0]) + "," + m(o.after[1]) + "," + m(o.after[2]);
-        r += "," + (o.result < 0 ? std::string("NA") : std::to_string(o.result)) + "\n";
+        r += "," + (o.result < 0 ? std::string("NA") : std::to_string(o.result));
+        if (q.settings().more_columns) r += o.side == Buy::Yes ? ",yes" : ",no";
+        r += "\n";
         out += r;
     }
     return out;
@@ -227,5 +249,5 @@ std::string event_row(const ShadowQuoter& q) {
     return std::string(model_name(q.model())) + "," + e.event + "," + ms(e.settles_ms) + "," +
            num(e.ticks_window * tick, "%.0f") + "," + num(e.ticks_open * tick, "%.0f") + "," +
            num(e.ticks_candidate * tick, "%.0f") + "," + std::to_string(e.quotes) + "," + ms(e.fill_ms) + ",\"" +
-           blocked + "\"\n";
+           blocked + "\"" + (q.settings().more_columns ? "," + num(e.ticks_in_range * tick, "%.0f") : std::string()) + "\n";
 }

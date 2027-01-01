@@ -21,12 +21,24 @@ std::string num(double v, const char* fmt = "%.6g") {
     return b;
 }
 std::string cents(int64_t e4) { return e4 < 0 ? "NA" : num(double(e4) / 100, "%.2f"); }
+const char* side_name(Buy b) { return b == Buy::Yes ? "yes" : "no"; }
 std::string quoted(const std::string& t) {
     std::string o = "\"";
     for (char c : t) o += c == '"' ? std::string("\"\"") : std::string(1, c);
     return o + "\"";
 }
 }  // namespace
+
+QuoteSettings e9m_settings() { return QuoteSettings{}; }
+
+QuoteSettings e10m_settings() {
+    QuoteSettings q;
+    q.name = "E10-M";
+    q.rule = e10m_rule();
+    q.prefix = "e10m";
+    q.give_way_to = {"e9m"};
+    return q;
+}
 
 const char* action_name(QuoteAction::Kind k) {
     switch (k) {
@@ -78,6 +90,7 @@ QuoteAction Quoter::decide(const Snapshot& s, const Orders& orders, const QuoteG
         if (!ours(o) || terminal(o.state)) continue;
         a.cid = cid;
         a.ticker = o.intent.ticker;
+        a.side = o.intent.side;
         a.price_e4 = yes_price_e4(o.intent);
         if (o.state == State::Intent || o.state == State::Sent || o.state == State::Unknown) {
             a.why = "waiting for Kalshi's answer on " + cid;
@@ -93,11 +106,11 @@ QuoteAction Quoter::decide(const Snapshot& s, const Orders& orders, const QuoteG
             }
             return a;
         }
-        std::string why;
-        if (o.filled_e2 > 0) why = "filled";   // what is left of a partly filled order: one contract per event
-        else if (o.intent.event != s.event) why = "event over";
+        std::string why;   // what is left of a partly filled order keeps resting, under the same rules
+        if (o.intent.event != s.event) why = "event over";
         else why = blocked(s, g, now_ms);
-        if (why.empty()) why = cancel_reason(s, o.intent.ticker, a.price_e4, a.delay_s, set_.rule);
+        if (why.empty() && g.taken.count(o.intent.ticker)) why = (g.taken_by.empty() ? "another strategy" : g.taken_by) + " holds this strike";
+        if (why.empty()) why = cancel_reason(s, o.intent.ticker, o.intent.side, a.price_e4, a.delay_s, set_.rule);
         if (!why.empty()) {
             a.kind = QuoteAction::Cancel;
             a.why = why;
@@ -146,7 +159,7 @@ QuoteAction Quoter::decide(const Snapshot& s, const Orders& orders, const QuoteG
         return a;
     }
     if (a.why = blocked(s, g, now_ms); !a.why.empty()) return a;
-    const auto c = choose(s, a.delay_s, set_.rule);
+    const auto c = choose(s, a.delay_s, set_.rule, &g.taken);
     if (!c) {
         a.why = "no strike qualifies";
         return a;
@@ -156,33 +169,56 @@ QuoteAction Quoter::decide(const Snapshot& s, const Orders& orders, const QuoteG
         a.why = "cutoff";
         return a;
     }
+    if (g.event_budget_cents <= 0) {
+        a.why = "the balance orders are sized from is unknown";
+        return a;
+    }
+    const int64_t contracts = contracts_within(g.event_budget_cents, c->pay_e4(), set_.max_contracts);
+    if (contracts < 1) {
+        a.why = "the event's share of the balance is too small for one contract";
+        return a;
+    }
     const StrikeValue& v = s.strikes[c->strike];
     Intent& i = a.intent;
     i.client_id = set_.prefix + "-" + std::to_string(now_ms) + "-" + std::to_string(++seq_);
     i.ticker = v.market->ticker;
     i.event = s.event;
-    i.side = Buy::No;   // a resting YES ask is a NO bid at 100 minus the ask
-    i.price_e4 = 10000 - c->ask_e4;
-    i.count_e2 = 100;
+    i.side = c->side;   // a resting YES ask is a NO bid at 100 minus the ask
+    i.price_e4 = c->pay_e4();
+    i.count_e2 = contracts * 100;
     i.rest = true;
     i.expire_s = expire;
     char why[160];
-    std::snprintf(why, sizeof why, "E9-M: YES ask %lld c, p1 %.2f c, margin %.2f c", (long long)(c->ask_e4 / 100), c->p1 * 100,
-                  c->margin.m * 100);
+    std::snprintf(why, sizeof why, "%s: %lld at YES %s %lld c, p1 %.2f c, margin %.2f c", set_.name.c_str(), (long long)contracts,
+                  c->side == Buy::No ? "ask" : "bid", (long long)(c->yes_e4 / 100), c->p1 * 100, c->margin.m * 100);
     i.reason = why;
     a.kind = QuoteAction::Place;
     a.candidate = c;
     a.cid = i.client_id;
     a.ticker = i.ticker;
-    a.price_e4 = c->ask_e4;
+    a.side = c->side;
+    a.price_e4 = c->yes_e4;
     return a;
+}
+
+int64_t contracts_within(int64_t budget_cents, int64_t price_e4, int64_t max_contracts) {
+    if (budget_cents <= 0 || price_e4 <= 0) return 0;
+    int64_t k = std::min<int64_t>(max_contracts, budget_cents * 100 / price_e4);
+    for (; k > 0; --k) {
+        Order o;
+        o.intent.price_e4 = price_e4;
+        o.intent.count_e2 = k * 100;
+        o.state = State::Intent;
+        if (at_risk_cents(o) <= budget_cents) break;
+    }
+    return std::max<int64_t>(k, 0);
 }
 
 std::vector<QuoteNote> Quoter::notes(const Snapshot& s, const Orders& orders, int64_t now_ms) {
     std::vector<QuoteNote> out;
-    auto note = [&](const std::string& event, const std::string& cid, const std::string& ticker, int64_t price_e4,
+    auto note = [&](const std::string& event, const std::string& cid, const std::string& ticker, Buy side, int64_t price_e4,
                     const std::string& what, const std::string& detail) {
-        QuoteNote n{now_ms, event, cid, ticker, what, price_e4, kNaN, kNaN, -1, -1, detail};
+        QuoteNote n{now_ms, event, cid, ticker, what, price_e4, side, kNaN, kNaN, -1, -1, detail};
         if (const StrikeValue* v = strike_of(s, ticker)) {
             n.p1 = v->p1;
             if (v->quote) n.bid_e4 = v->quote->bid_e4, n.ask_e4 = v->quote->ask_e4;
@@ -203,8 +239,8 @@ std::vector<QuoteNote> Quoter::notes(const Snapshot& s, const Orders& orders, in
             filled_.insert(cid);
             const int64_t at = o.updated_ns > 0 ? std::min(now_ms, o.updated_ns / 1'000'000) : now_ms;
             if (!first) {
-                fills_[cid] = Fill{o.intent.event, o.intent.ticker, price, at, 0};
-                note(o.intent.event, cid, o.intent.ticker, price, "filled", "fees " + num(double(o.fees_e4) / 100, "%.2f") + " c");
+                fills_[cid] = Fill{o.intent.event, o.intent.ticker, o.intent.side, price, at, 0};
+                note(o.intent.event, cid, o.intent.ticker, o.intent.side, price, "filled", "fees " + num(double(o.fees_e4) / 100, "%.2f") + " c");
             }
         }
         const char* what = o.state == State::Resting ? "resting" : o.state == State::Canceled ? "canceled"
@@ -212,12 +248,12 @@ std::vector<QuoteNote> Quoter::notes(const Snapshot& s, const Orders& orders, in
         std::string& last = seen_[cid];
         if (!what || last == what) continue;
         last = what;
-        if (!first) note(o.intent.event, cid, o.intent.ticker, price, what, o.note);
+        if (!first) note(o.intent.event, cid, o.intent.ticker, o.intent.side, price, what, o.note);
     }
     for (auto it = fills_.begin(); it != fills_.end();) {
         Fill& f = it->second;
         while (f.marks < 3 && now_ms >= f.ms + kMarkS[f.marks] * 1000) {
-            note(f.event, it->first, f.ticker, f.price_e4, "mark" + std::to_string(kMarkS[f.marks]),
+            note(f.event, it->first, f.ticker, f.side, f.price_e4, "mark" + std::to_string(kMarkS[f.marks]),
                  std::to_string((now_ms - f.ms) / 1000) + " s after the fill");
             ++f.marks;
         }
@@ -227,17 +263,19 @@ std::vector<QuoteNote> Quoter::notes(const Snapshot& s, const Orders& orders, in
 }
 
 const char* const kQuoteLogHeader =
-    "ms,event,cid,what,ticker,strike,price,p1,margin,delta,dollar_vol,delay,bid,ask,ask_size,center,mean,width,tau,detail\n";
+    "ms,event,cid,what,ticker,strike,price,side,p1,margin,delta,dollar_vol,delay,bid,ask,size,center,mean,width,tau,detail\n";
 
 std::string quote_log_head(int64_t ms, const Snapshot& s, const QuoteAction& a) {
     const StrikeValue* v = strike_of(s, a.ticker);
     const double p1 = a.candidate ? a.candidate->p1 : v ? v->p1 : kNaN;
     std::string r = std::to_string(ms) + "," + s.event + "," + a.cid + "," + action_name(a.kind) + "," + a.ticker + "," +
-                    (v ? num(v->market->strike, "%.2f") : "NA") + "," + cents(a.price_e4) + "," + num(p1) + ",";
+                    (v ? num(v->market->strike, "%.2f") : "NA") + "," + cents(a.price_e4) + "," +
+                    (a.cid.empty() ? "NA" : side_name(a.side)) + "," + num(p1) + ",";
     r += a.candidate ? num(a.candidate->margin.m) + "," + num(a.candidate->margin.delta) + "," + num(a.candidate->margin.dollar_vol)
                      : std::string("NA,NA,NA");
     r += "," + num(a.delay_s, "%.3f") + ",";
-    r += v && v->quote ? cents(v->quote->bid_e4) + "," + cents(v->quote->ask_e4) + "," + num(double(v->quote->ask_size_e2) / 100, "%.2f")
+    const int64_t size_e2 = v && v->quote ? (a.side == Buy::Yes ? v->quote->bid_size_e2 : v->quote->ask_size_e2) : 0;
+    r += v && v->quote ? cents(v->quote->bid_e4) + "," + cents(v->quote->ask_e4) + "," + num(double(size_e2) / 100, "%.2f")
                        : std::string("NA,NA,NA");
     r += "," + (s.center ? num(*s.center, "%.2f") : std::string("NA")) + ",";
     r += s.dist ? num(s.dist->mean, "%.2f") + "," + num(s.dist->width, "%.2f") + "," + num(s.dist->tau_s, "%.1f") : std::string("NA,NA,NA");
@@ -252,6 +290,6 @@ std::string quote_log_tail(const QuoteAction& a, const std::string& outcome) {
 
 std::string quote_log_line(const QuoteNote& n) {
     return std::to_string(n.ms) + "," + n.event + "," + n.cid + "," + n.what + "," + n.ticker + ",NA," + cents(n.price_e4) + "," +
-           num(n.p1) + ",NA,NA,NA,NA," + cents(n.bid_e4) + "," + cents(n.ask_e4) + ",NA," + num(n.center, "%.2f") + ",NA,NA,NA," +
+           (n.side ? side_name(*n.side) : "NA") + "," + num(n.p1) + ",NA,NA,NA,NA," + cents(n.bid_e4) + "," + cents(n.ask_e4) + ",NA," + num(n.center, "%.2f") + ",NA,NA,NA," +
            quoted(n.detail) + "\n";
 }

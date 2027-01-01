@@ -2,7 +2,8 @@
 # Installs or updates the engine on the server: engine/deploy/deploy.sh <public-ip>
 #   kalshi-engine.service   prices every strike each second from its own feed of Kalshi's books and the relayed index,
 #                           and writes ~/engine/data/engine_tape, always on
-#   kalshi-shadow.timer     E9-M's shadow quoting on each settled hour, into ~/engine/data/shadow_maker (hourly)
+#   kalshi-shadow.timer     E9-M's and E10-M's shadow quoting on each settled hour, into ~/engine/data/shadow_maker and
+#                           ~/engine/data/shadow_favorite (hourly)
 # Neither sends orders. The engine signs its WebSocket with the recorder's read-only key (~/.kalshi), and the real
 # exchange's address is read-only in its code. Shadow quoting reads the recorder's files. Both read the forecast the
 # dashboard's publisher makes (publisher/deploy/deploy.sh), and restart neither. The tape is copied to Azure by the

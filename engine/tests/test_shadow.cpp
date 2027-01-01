@@ -64,6 +64,9 @@ struct World {
     void ask(double k, int64_t ask_e4, int64_t size_e2 = 10000, int64_t bid_e4 = -1) {
         books[at_strike(k)] = BookQuote{bid_e4 < 0 ? ask_e4 - 100 : bid_e4, ask_e4, 100, size_e2};
     }
+    void bid(double k, int64_t bid_e4, int64_t size_e2 = 10000, int64_t ask_e4 = -1) {
+        books[at_strike(k)] = BookQuote{bid_e4, ask_e4 < 0 ? bid_e4 + 100 : ask_e4, size_e2, 100};
+    }
     void p(double k, double v) { p1[at_strike(k)] = v; }
     const std::string& ticker(double k) const { return markets[at_strike(k)].ticker; }
 
@@ -148,8 +151,9 @@ static void rule_tests() {
         CHECK(c.has_value());
         if (c) {
             EQ(w.markets[c->strike].strike, 48800.0);
-            EQ(c->ask_e4, int64_t(800));
-            EQ(c->ask_size_e2, int64_t(12345));
+            CHECK(c->side == Buy::No);
+            EQ(c->yes_e4, int64_t(800));
+            EQ(c->size_e2, int64_t(12345));
             NEAR(c->p1, 0.04, 1e-12);
         }
         w.ask(48700, 1100);  // now also 4 cents over p1
@@ -167,23 +171,109 @@ static void rule_tests() {
         w.ask(48800, 800); w.p(48800, 0.04);
         const std::string t = w.ticker(48800);
         const int64_t now = kSettles - 3'000'000;
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string(""));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string(""));
         w.p(48800, 0.074);  // 7.4 + 0.5 < 8: keep
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string(""));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string(""));
         w.p(48800, 0.076);  // 7.6 + 0.5 > 8
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string("margin"));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string("margin"));
         w.p(48800, 0.04);
         w.ask(48800, 700);
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string("outbid"));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string("outbid"));
         w.ask(48800, 900);  // everyone at 8 cents left: ours would be alone at the front
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string(""));
-        EQ(cancel_reason(w.at(kSettles - 600'000), t, 800, 0.2, ms), std::string("cutoff"));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string(""));
+        EQ(cancel_reason(w.at(kSettles - 600'000), t, Buy::No, 800, 0.2, ms), std::string("cutoff"));
         w.books[0].reset();
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string("data"));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string("data"));
         w.ask(48800, 800);
         w.status = "off";
-        EQ(cancel_reason(w.at(now), t, 800, 0.2, ms), std::string("data"));
-        EQ(cancel_reason(World({48800}).at(now), "KXBTCD-OTHER", 800, 0.2, ms), std::string("data"));
+        EQ(cancel_reason(w.at(now), t, Buy::No, 800, 0.2, ms), std::string("data"));
+        EQ(cancel_reason(World({48800}).at(now), "KXBTCD-OTHER", Buy::No, 800, 0.2, ms), std::string("data"));
+    });
+
+    const MakerSettings fav = e10m_rule();
+
+    test("E10-M: the favorite from either side, 66 to 90 cents, at any strike; the largest margin; taken strikes skipped", [&] {
+        // Away from the money the margin is its 1 cent floor.
+        World w({48100, 48200, 48300, 48700, 48800, 48900});
+        w.bid(48100, 9100); w.p(48100, 0.99);          // a bid above 90 cents
+        w.bid(48200, 8800, 4321); w.p(48200, 0.92);    // 4 cents under p1
+        w.bid(48300, 6500); w.p(48300, 0.80);          // a bid of 65 cents: not above 65
+        w.ask(48700, 3000, 777); w.p(48700, 0.24);     // a 30 cent ask, 6 cents over p1: the best
+        w.ask(48800, 900); w.p(48800, 0.01);           // under 10 cents (E9-M's)
+        w.ask(48900, 3500); w.p(48900, 0.01);          // 35 cents: not under 35
+        const Snapshot s = w.at(kSettles - 3'000'000);
+        auto c = choose(s, 0.2, fav);
+        CHECK(c && w.markets[c->strike].strike == 48700.0 && c->side == Buy::No && c->yes_e4 == 3000 && c->size_e2 == 777);
+        if (c) { NEAR(c->edge(), 0.06, 1e-12); EQ(c->pay_e4(), int64_t(7000)); }
+        const std::set<std::string> taken{w.ticker(48700)};
+        c = choose(s, 0.2, fav, &taken);
+        CHECK(c && w.markets[c->strike].strike == 48200.0 && c->side == Buy::Yes && c->yes_e4 == 8800 && c->size_e2 == 4321);
+        if (c) { NEAR(c->edge(), 0.04, 1e-12); EQ(c->pay_e4(), int64_t(8800)); }
+        // E9-M's rule on the same book sees only its 3 to 20 cent asks above the mean.
+        c = choose(s, 0.2, ms);
+        CHECK(c && w.markets[c->strike].strike == 48800.0);
+        // The edges of the ranges, and ties to the lower strike.
+        World e({48200, 48700});
+        e.bid(48200, 6600); e.p(48200, 0.70);
+        e.ask(48700, 3400); e.p(48700, 0.30);
+        c = choose(e.at(kSettles - 3'000'000), 0.2, fav);
+        CHECK(c && e.markets[c->strike].strike == 48200.0 && c->side == Buy::Yes);   // both 4 cents: the lower strike
+        e.bid(48200, 9000); e.p(48200, 0.95);
+        e.ask(48700, 1000); e.p(48700, 0.03);
+        c = choose(e.at(kSettles - 3'000'000), 0.2, fav);
+        CHECK(c && c->side == Buy::No && c->yes_e4 == 1000);                           // 7 cents beats 5
+        e.p(48200, 0.905); e.p(48700, 0.095);                                          // half a cent each: under the margin
+        CHECK(!choose(e.at(kSettles - 3'000'000), 0.2, fav));
+        // No strike above the mean is needed for an ask, and none below it for a bid.
+        World below({48400});
+        below.ask(48400, 2000); below.p(48400, 0.10);
+        CHECK(choose(below.at(kSettles - 3'000'000), 0.2, fav).has_value());
+        EQ(lowest_pay_e4(ms), int64_t(8000));
+        EQ(lowest_pay_e4(fav), int64_t(6600));
+    });
+
+    test("E10-M: quotes from 60 to 30 minutes before settlement, never for the 8:00 to 11:00 settlements in New York", [&] {
+        World w({48700});
+        EQ(quote_blocked(w.at(kSettles - 3'600'000), fav), std::string(""));
+        EQ(quote_blocked(w.at(kSettles - 3'600'001), fav), std::string("before the window"));
+        EQ(quote_blocked(w.at(kSettles - 1'800'001), fav), std::string(""));
+        EQ(quote_blocked(w.at(kSettles - 1'800'000), fav), std::string("cutoff"));
+        // kSettles is 4 p.m. in New York; move the settlement by whole hours.
+        auto at_hour = [&](int ny_hour) {
+            Snapshot s = w.at(kSettles - 2'400'000);
+            s.settles_ms = kSettles + int64_t(ny_hour - 16) * 3'600'000;
+            s.at_ms = s.settles_ms - 2'400'000;
+            return quote_blocked(s, fav);
+        };
+        EQ(at_hour(7), std::string(""));
+        EQ(at_hour(8), std::string("events settling at 8:00 New York time are not quoted"));
+        EQ(at_hour(11), std::string("events settling at 11:00 New York time are not quoted"));
+        EQ(at_hour(12), std::string(""));
+        EQ(at_hour(0), std::string(""));
+        Snapshot eight = w.at(kSettles - 2'400'000);
+        eight.settles_ms = kSettles - 8 * 3'600'000;
+        eight.at_ms = eight.settles_ms - 2'400'000;
+        EQ(quote_blocked(eight, ms), std::string(""));   // E9-M quotes those hours
+    });
+
+    test("E10-M: a bid is canceled when p1 falls below bid + m/2, when outbid, and at 30 minutes", [&] {
+        World w({48200});
+        w.bid(48200, 8800); w.p(48200, 0.92);
+        const std::string t = w.ticker(48200);
+        const int64_t now = kSettles - 3'000'000;
+        EQ(cancel_reason(w.at(now), t, Buy::Yes, 8800, 0.2, fav), std::string(""));
+        w.p(48200, 0.886);  // 88 < 88.6 - 0.5: keep
+        EQ(cancel_reason(w.at(now), t, Buy::Yes, 8800, 0.2, fav), std::string(""));
+        w.p(48200, 0.884);  // 88 > 88.4 - 0.5
+        EQ(cancel_reason(w.at(now), t, Buy::Yes, 8800, 0.2, fav), std::string("margin"));
+        w.p(48200, 0.92);
+        w.bid(48200, 8900);
+        EQ(cancel_reason(w.at(now), t, Buy::Yes, 8800, 0.2, fav), std::string("outbid"));
+        w.bid(48200, 8700);  // everyone at 88 left: ours would be alone at the front
+        EQ(cancel_reason(w.at(now), t, Buy::Yes, 8800, 0.2, fav), std::string(""));
+        EQ(cancel_reason(w.at(kSettles - 1'800'001), t, Buy::Yes, 8800, 0.2, fav), std::string(""));
+        EQ(cancel_reason(w.at(kSettles - 1'800'000), t, Buy::Yes, 8800, 0.2, fav), std::string("cutoff"));
+        EQ(cancel_reason(w.at(kSettles - 1'800'000), t, Buy::Yes, 8800, 0.2, ms), std::string(""));   // E9-M's cutoff is at 10 minutes
     });
 }
 
@@ -372,6 +462,89 @@ static void shadow_tests() {
         other.settles_ms += 3'600'000;
         q.tick(other);
         EQ(q.summary().ticks_window, 4);
+    });
+
+    ShadowSettings fav = set;
+    fav.rule = e10m_rule();
+    fav.more_columns = true;
+    // E10-M's good strike: 48,200 bid at 88 cents (100 contracts), p1 92%.
+    auto favorite = [] {
+        World w({48200, 48700});
+        w.bid(48200, 8800, 10000);
+        w.p(48200, 0.92);
+        w.p(48700, 0.10);
+        return w;
+    };
+
+    test("E10-M: a resting bid fills on takers selling YES at or below it; strict waits behind the bid queue", [&] {
+        World w = favorite();
+        const std::string t = w.ticker(48200);
+        ShadowQuoter q(FillModel::generous, fav, kSettles);
+        q.tick(w.at(t0));
+        EQ(q.summary().quotes, 1);
+        q.trade(buy_yes(t, 8800, 500, t0 + 1500));          // the taker bought YES: it took asks, not us
+        q.trade(buy_yes(t, 8900, 500, t0 + 1500, false));   // sold YES above our bid: not at us
+        CHECK(q.summary().fill_ms < 0);
+        q.trade(buy_yes(t, 8800, 500, t0 + 1600, false));
+        EQ(q.summary().fill_ms, t0 + 1600);
+        CHECK(q.orders()[0].side == Buy::Yes);
+
+        ShadowQuoter strict(FillModel::strict, fav, kSettles);
+        strict.tick(w.at(t0));
+        strict.trade(buy_yes(t, 8800, 10000, t0 + 1500, false));   // exactly the 100 ahead of us
+        CHECK(strict.summary().fill_ms < 0);
+        strict.trade(buy_yes(t, 8800, 1, t0 + 1700, false));
+        EQ(strict.summary().fill_ms, t0 + 1700);
+
+        ShadowQuoter through(FillModel::strict, fav, kSettles);
+        through.tick(w.at(t0));
+        through.trade(buy_yes(t, 8700, 100, t0 + 1500, false));   // below our bid: our level was empty
+        EQ(through.summary().fill_ms, t0 + 1500);
+        EQ(through.orders()[0].trades_through, 1);
+    });
+
+    test("E10-M: keeps off the markets E9-M holds, canceling a live order there", [&] {
+        World w = favorite();
+        w.ask(48700, 1500);   // E9-M's kind of strike, and E10-M's too (15 cents, 5 over p1)
+        w.p(48200, 0.90);     // the bid is 2 cents under p1 now: the ask is better for E10-M
+        ShadowQuoter e9(FillModel::generous, set, kSettles), e10(FillModel::generous, fav, kSettles);
+        e10.tick(w.at(t0));   // E10-M first, with nothing taken: the ask at 15
+        EQ(e10.summary().quotes, 1);
+        e9.tick(w.at(t0 + 200));
+        EQ(e9.held(), (std::set<std::string>{w.ticker(48700)}));
+        std::set<std::string> held = e9.held();
+        e10.tick(w.at(t0 + 200), &held);   // E9-M took the strike: E10-M cancels, and won't re-join it
+        for (int64_t k = 2; k <= 20; ++k) {
+            held = e9.held();
+            e10.tick(w.at(t0 + k * 200), &held);
+        }
+        e10.finish({});
+        EQ(e10.orders().size(), size_t(2));
+        EQ(e10.orders()[0].cancel_reason, std::string("taken"));
+        EQ(e10.orders()[1].ticker, w.ticker(48200));   // the bid, once the cancel had landed
+        CHECK(e10.orders()[1].side == Buy::Yes);
+    });
+
+    test("E10-M's CSV rows carry the side and the seconds in range; E9-M's are as before", [&] {
+        World w = favorite();
+        ShadowQuoter q(FillModel::strict, fav, kSettles);
+        w.p(48200, 0.885);    // in range, but half a cent under p1: the margin stops it
+        q.tick(w.at(t0));
+        q.tick(w.at(t0 + 200));
+        w.p(48200, 0.92);
+        q.tick(w.at(t0 + 400));
+        q.finish({{w.ticker(48200), true}});
+        EQ(q.summary().ticks_in_range, 3);
+        EQ(q.summary().ticks_candidate, 1);
+        EQ(std::string(orders_header(fav)), std::string(kOrdersHeaderMore));
+        EQ(std::string(orders_header(set)), std::string(kOrdersHeader));
+        EQ(std::string(events_header(fav)), std::string(kEventsHeaderMore));
+        EQ(std::string(events_header(set)), std::string(kEventsHeader));
+        const std::string rows = order_rows(q), event = event_row(q);
+        EQ(columns(rows.substr(0, rows.find('\n'))), columns(kOrdersHeaderMore));
+        CHECK(rows.substr(rows.size() - 7) == ",1,yes\n");
+        EQ(columns(event.substr(0, event.size() - 1)), columns(kEventsHeaderMore));
+        CHECK(event.substr(event.size() - 3) == ",1\n");   // 3 decisions of 0.2 s, rounded
     });
 
     test("CSV rows have the headers' columns", [&] {

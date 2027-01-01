@@ -30,6 +30,26 @@ test_that("markouts are price minus 100 p1 for a sold YES, with no maker fee", {
   expect_equal(g$tier, "US hours")              # 3:10 p.m. New York on a Monday
 })
 
+test_that("E10-M's YES bids mark to 100 p1 minus the price; its asks as E9-M's", {
+  o <- orders; o$side <- c("yes", "no", "no"); o$price[1] <- 75; o$p1_fill[1] <- 0.78; o$p1_300[1] <- 0.80; o$result[1] <- 1
+  f <- fills(o)
+  g <- f[f$model == "generous", ]
+  expect_equal(c(g$m0, g$m300), c(3, 5))       # bought YES at 75 with p1 at 78, then 80
+  expect_equal(g$settle, 25)                   # YES won: a dollar for 75 cents
+  s <- f[f$model == "strict", ]
+  expect_equal(s$settle, 9 - 100)              # the ask, as before
+  t <- side_table(f)
+  expect_equal(t$side, c("YES ask", "YES bid"))
+})
+
+test_that("E10-M's margin table: seconds in range that no strike cleared", {
+  e <- events; e$seconds_in_range <- c(100, 200, 50, 0)
+  m <- margin_table(e)
+  expect_equal(m$model, c("strict", "generous"))
+  expect_equal(m$margin_blocked, c("80%", "87%"))   # strict: (200 - 40) / 200; generous: (100 - 20 + 50) / 150
+  expect_equal(m$hours_never_cleared, c(0, 1))
+})
+
 test_that("fills in a cancel's flight are flagged", {
   o <- orders; o$fill[2] <- o$cancel[2] + 500; o$p1_fill[2] <- 0.05; o$p1_300[2] <- 0.2
   f <- fills(o)

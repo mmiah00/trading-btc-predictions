@@ -15,7 +15,7 @@ std::string dollars4(int64_t e6) {
 
 CashCheck reconcile_cash(const CashBase& base, int64_t now_ms, int64_t cash_e6, int64_t shard, const std::vector<FillUpdate>& fills,
                          const std::vector<Settlement>& settlements, const std::vector<Transfer>& transfers,
-                         const std::map<std::string, EventResult>& results, int64_t tolerance_e6) {
+                         const Results& results, int64_t tolerance_e6) {
     CashCheck c;
     c.actual_e6 = cash_e6;
     auto in_window = [&](int64_t ms) { return ms > base.ms && ms <= now_ms; };
@@ -47,10 +47,14 @@ CashCheck reconcile_cash(const CashBase& base, int64_t now_ms, int64_t cash_e6, 
     if (std::llabs(c.actual_e6 - c.expected_e6) > tolerance_e6)
         c.problems.push_back("cash on shard " + std::to_string(shard) + " is " + dollars4(c.actual_e6) + ", but Kalshi's records explain " +
                              dollars4(c.expected_e6) + ": " + dollars4(c.actual_e6 - c.expected_e6) + " unexplained");
+    // The journal's result for an event is its strategies' together: QuoteLoop records them all at once.
     for (const auto& [event, e6] : made) {
         const auto r = results.find(event);
-        if (r != results.end() && std::llabs(r->second.pnl_e6 - e6) > tolerance_e6)
-            c.problems.push_back(event + ": the journal's result is " + signed_dollars(r->second.pnl_e6) + ", Kalshi's settlements made " +
+        if (r == results.end()) continue;
+        int64_t ours = 0;
+        for (const auto& [strategy, x] : r->second) ours += x.pnl_e6;
+        if (std::llabs(ours - e6) > tolerance_e6)
+            c.problems.push_back(event + ": the journal's result is " + signed_dollars(ours) + ", Kalshi's settlements made " +
                                  signed_dollars(e6));
     }
     return c;

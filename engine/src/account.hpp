@@ -9,7 +9,8 @@
 //   after   the same check after every reconnect (subscriptions don't survive one, and nothing in most of these
 //           channels shows a missed message), after a gap in order_group_updates, and every minute
 //   groups  one order group per event, made when the event's first order needs one (group_for), with a limit of
-//           `group_limit` contracts per window; deleted once the event has settled
+//           `group_limit` contracts per window; deleted once the event has settled. The quoting engine sets the limit
+//           from the basis (plan Decision 95): the most one order could take, so only fills beyond it trigger the group
 //   kill    the kill switch while running: the account halts until a person restarts the engine
 //
 //   cash    with reconcile_cash, the cash check (reconcile.hpp): at start, then about hourly while nothing rests, the
@@ -37,7 +38,7 @@ public:
     Account& operator=(const Account&) = delete;
 
     std::function<void(const std::string&)> log;   // each event, one line
-    int64_t group_limit = 1;   // contracts per event and window: E9-M never holds more than one contract per event
+    int64_t group_limit = 1;   // contracts per event and window: at least the most one E9-M order can take
     bool reconcile_cash = false;   // the cash check; the quoting engine sets it
     bool accept_cash = false;      // at start, take the shard's cash as it is: the owner has looked into a difference
 

@@ -128,13 +128,16 @@ cheap_side_plateau_days <- function(files, o = cheap_side_settings) {
   list(neighbors = add_up(lapply(parts, `[[`, "neighbors"), variant, day), months = add_up(lapply(parts, `[[`, "months"), month, day),
        hours = add_up(lapply(parts, `[[`, "hours"), hours, day))
 }
+# Each group's average with its day-resampled interval, through cheap_side_verdict.
+#   d: sums per day with a column `by` naming the group
+cheap_side_groups <- function(d, by, o = cheap_side_settings)
+  bind_rows(lapply(split(d, d[[by]]), function(x) as_tibble(cheap_side_verdict(x, o)) |> mutate(group = x[[by]][1])))
 # The verdicts: every neighbor through cheap_side_verdict, and each group's average with its day-resampled interval.
 cheap_side_plateau <- function(p, o = cheap_side_settings) {
   spread_out <- function(g) mean(g$estimate > 0) >= 2 / 3 && all(g$high > 0)
   nb <- cheap_side_neighbors(o)
-  each <- function(d, by) bind_rows(lapply(split(d, d[[by]]), function(x) as_tibble(cheap_side_verdict(x, o)) |> mutate(group = x[[by]][1])))
-  neighbors <- each(p$neighbors, "variant") |> mutate(group = factor(group, names(nb))) |> arrange(group)
-  months <- each(p$months, "month"); hours <- each(p$hours, "hours")
+  neighbors <- cheap_side_groups(p$neighbors, "variant", o) |> mutate(group = factor(group, names(nb))) |> arrange(group)
+  months <- cheap_side_groups(p$months, "month", o); hours <- cheap_side_groups(p$hours, "hours", o)
   list(neighbors = neighbors, months = months, hours = hours,
        holds = all(neighbors$pass) && spread_out(months) && spread_out(hours))
 }

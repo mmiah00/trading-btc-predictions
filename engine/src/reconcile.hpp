@@ -40,7 +40,7 @@ int64_t fill_cash_e6(const FillUpdate& f);
 // Kalshi's records after base.ms and up to now_ms, on `shard`, against the cash read at now_ms.
 CashCheck reconcile_cash(const CashBase& base, int64_t now_ms, int64_t cash_e6, int64_t shard, const std::vector<FillUpdate>& fills,
                          const std::vector<Settlement>& settlements, const std::vector<Transfer>& transfers,
-                         const std::map<std::string, EventResult>& results, int64_t tolerance_e6 = 100);
+                         const Results& results, int64_t tolerance_e6 = 100);
 
 // One line for the log: "cash on shard 2 $26.2814 = $26.1714 then + fills -$0.8900 (1) + ...".
 std::string cash_summary(const CashCheck& c, const CashBase& base, int64_t shard);

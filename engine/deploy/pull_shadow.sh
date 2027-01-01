@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# Copies E9-M's shadow quoting results from the server to data/shadow_maker: engine/deploy/pull_shadow.sh <public-ip>
-# Then: Rscript research/maker/shadow_report.R
+# Copies the shadow quoting results from the server: E9-M's to data/shadow_maker, E10-M's to data/shadow_favorite.
+#   engine/deploy/pull_shadow.sh <public-ip>
+# Then: Rscript research/maker/shadow_report.R                           (E9-M)
+#       Rscript research/maker/shadow_report.R data/shadow_favorite     (E10-M)
 set -euo pipefail
 ip=${1:?usage: pull_shadow.sh <public-ip>}
 root=$(cd "$(dirname "$0")/../.." && pwd)
-mkdir -p "$root/data/shadow_maker"
-rsync -a -e "ssh -i $HOME/.ssh/kalshi-recorder.pem" "azureuser@$ip:engine/data/shadow_maker/" "$root/data/shadow_maker/"
-ls -l "$root/data/shadow_maker"
+for d in shadow_maker shadow_favorite; do
+  mkdir -p "$root/data/$d"
+  if ssh -i "$HOME/.ssh/kalshi-recorder.pem" "azureuser@$ip" test -d "engine/data/$d"; then
+    rsync -a -e "ssh -i $HOME/.ssh/kalshi-recorder.pem" "azureuser@$ip:engine/data/$d/" "$root/data/$d/"
+    ls -l "$root/data/$d"
+  else
+    echo "no engine/data/$d on the server yet"
+  fi
+done

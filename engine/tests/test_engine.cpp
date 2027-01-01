@@ -199,9 +199,12 @@ int main(int argc, char** argv) {
     test("risk: limits for a $25 account", [] {
         Orders o; RiskGate g;
         Intent a = no_order("a", "E1");
+        CHECK(!g.check(a, o, 400, 2500).ok);                     // no basis yet: nothing goes out
+        g.set_basis(2500);
+        EQ(g.event_loss_cents(), int64_t(100)); EQ(g.open_risk_cents(), int64_t(200)); EQ(g.daily_stop_cents(), int64_t(2500));
         CHECK(g.check(a, o, 400, 2500).ok);
         CHECK(!g.check(a, o, 300, 2500).ok);                     // more than a quarter of 3 displayed contracts
-        Intent two = a; two.count_e2 = 200; CHECK(!g.check(two, o, 1000, 2500).ok);
+        Intent two = a; two.count_e2 = 200; CHECK(!g.check(two, o, 1000, 2500).ok);   // two contracts at 84 cents: over $1
         Intent odd = a; odd.price_e4 = 8250; CHECK(!g.check(odd, o, 1000, 2500).ok);
         CHECK(!g.check(a, o, 400, 50).ok);                       // not enough cash
         o.add(a, 1); o.sent("a", 2); o.created("a", "oa", 100, 0, 3);
@@ -213,6 +216,40 @@ int main(int argc, char** argv) {
         g.realized(-2400, 1798405200); CHECK(g.halted().empty());
         g.realized(-100, 1798405200 + 60); CHECK(!g.halted().empty()); CHECK(!g.check(rest, o, 0, 2500).ok);
         EQ(g.today_cents(1798405200 + 86400), int64_t(0));
+    });
+
+    test("risk: the limits are shares of the basis, whatever the amount", [] {
+        Orders o; RiskGate g;
+        g.set_basis(10'000);                                      // $100: $4 on one event, $8 at once, $100 in a day
+        Intent four = no_order("a", "E1"); four.count_e2 = 400; four.rest = true;
+        CHECK(g.check(four, o, 0, 10'000).ok);                    // 4 x 84 cents + fee = $3.40
+        Intent five = four; five.count_e2 = 500; CHECK(!g.check(five, o, 0, 10'000).ok);   // $4.25: over $4
+        RiskGate late;                                            // losses recorded before the basis is known
+        late.realized(-2600, 1798405200); CHECK(late.halted().empty());
+        late.set_basis(2500); CHECK(!late.halted().empty());      // then checked: over $25 today
+    });
+
+    test("risk: each strategy's limit on one event, and the account's while two strategies run", [] {
+        Orders o;
+        Limits two;
+        two.account_event_pct = 8;                                // E9-M and E10-M both running (Decision 94)
+        RiskGate g(two);
+        g.set_basis(2500);                                        // $1 on one event for each strategy, $2 for the account
+        EQ(g.event_loss_cents(), int64_t(100)); EQ(g.account_event_loss_cents(), int64_t(200)); EQ(g.open_risk_cents(), int64_t(200));
+        Intent a = no_order("e9m-1-1", "E1"); a.rest = true;
+        o.add(a, 1);                                              // E9-M has 82 cents and its fee at risk on E1
+        Intent b = no_order("e10m-1-1", "E1"); b.rest = true;
+        CHECK(g.check(b, o, 0, 2500).ok);                         // E10-M's own $1 is untouched: $1.68 for the account
+        Intent c = no_order("e9m-1-2", "E1"); c.rest = true;
+        EQ(g.check(c, o, 0, 2500).why, std::string("event loss limit"));   // E9-M's second is over its $1
+        o.add(b, 2);
+        Intent d = no_order("demo-1", "E1", 3500); d.rest = true;
+        EQ(g.check(d, o, 0, 2500).why, std::string("the account's event loss limit"));   // $1.68 and 37 cents more is over $2
+        RiskGate alone;
+        alone.set_basis(2500);                                    // one strategy: the account's limit is the same $1
+        Orders one;
+        one.add(a, 1);
+        EQ(alone.check(b, one, 0, 2500).why, std::string("the account's event loss limit"));
     });
 
     test("tokens: cancels keep a reserve", [] {

@@ -57,3 +57,19 @@ test_that("day blocks keep each day's hours together; shuffling keeps the day si
   e <- simulate_tests(c, 1, 0, "events", small)
   expect_true(all(e$fills %in% c(3, 5))); expect_lt(mean(e$day_stop), mean(b$day_stop))        # three losses together are rarer
 })
+
+test_that("E10-M candidates: a strike's first trade, release hours and 8 a.m. to noon left out", {
+  close <- c(rep(ts("2026-03-02 14:00"), 4), rep(ts("2026-03-02 09:00"), 2), rep(ts("2026-03-02 15:00"), 2))
+  s <- tibble(event = c("A", "A", "A", "A", "B", "B", "C", "C"), ticker = c("A1", "A1", "A2", "A2", "B1", "B1", "C1", "C1"),
+              close, time = close - 60 * c(50, 40, 45, 35, 50, 40, 50, 40), contracts = 1, taker_yes = TRUE,
+              taker_price = c(.20, .30, .12, .25, .20, .20, .15, .30), taker_won = c(0, 0, 1, 1, 0, 0, 0, 0))
+  s$maker_profit <- s$taker_price - s$taker_won
+  rel <- ts("2026-03-02 14:30")                                        # in C's hour [14:00, 15:00)
+  c1 <- e10m_candidates(s, rel, e10m_settings, "strike")
+  expect_equal(c1$event, "A")                                          # B settles at 9 a.m., C is in a release hour
+  expect_true(c1$price %in% c(.20, .12))                               # one of A's strikes, at its first trade
+  expect_equal(c1$profit, c1$price - c1$won)
+  e <- e10m_candidates(s, numeric(), e10m_settings, "earliest")
+  expect_equal(e$event, c("A", "C")); expect_equal(e$price, c(.20, .15)); expect_equal(e$nyday, c("2026-03-02", "2026-03-02"))
+  expect_equal(nrow(e10m_candidates(s, numeric(), modifyList(e10m_settings, list(skip_hours = integer())), "earliest")), 3)
+})

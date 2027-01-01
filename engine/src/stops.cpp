@@ -13,22 +13,34 @@ std::set<std::string> filled_tickers(const Orders& orders, const std::string& ev
     return out;
 }
 
-std::map<std::string, int64_t> unresolved(const Orders& orders, const std::map<std::string, EventResult>& results, int64_t now_s) {
+std::set<std::string> filled_strategies(const Orders& orders, const std::string& event) {
+    std::set<std::string> out;
+    for (const auto& [cid, o] : orders.all())
+        if (o.intent.event == event && o.filled_e2 > 0) out.insert(strategy_of(cid));
+    return out;
+}
+
+bool has_result(const Results& results, const std::string& event, const std::string& strategy) {
+    const auto it = results.find(event);
+    return it != results.end() && it->second.count(strategy);
+}
+
+std::map<std::string, int64_t> unresolved(const Orders& orders, const Results& results, int64_t now_s, const std::string& strategy) {
     std::map<std::string, int64_t> out;
     for (const auto& [cid, o] : orders.all()) {
-        if (o.filled_e2 <= 0 || results.count(o.intent.event)) continue;
+        const std::string st = strategy_of(cid);
+        if (o.filled_e2 <= 0 || (!strategy.empty() && st != strategy) || has_result(results, o.intent.event, st)) continue;
         const int64_t close = event_close_s(o.intent.event);
         if (close && close <= now_s) out[o.intent.event] = close;
     }
     return out;
 }
 
-std::vector<std::string> forgettable(const Orders& orders, const std::map<std::string, EventResult>& results, bool keep_until_result,
-                                     int64_t now_s) {
+std::vector<std::string> forgettable(const Orders& orders, const Results& results, bool keep_until_result, int64_t now_s) {
     std::map<std::string, bool> done;
     for (const auto& [cid, o] : orders.all()) {
         const int64_t close = event_close_s(o.intent.event);
-        const bool waits = keep_until_result && o.filled_e2 > 0 && !results.count(o.intent.event);
+        const bool waits = keep_until_result && o.filled_e2 > 0 && !has_result(results, o.intent.event, strategy_of(cid));
         const bool ok = close && now_s > close + 600 && terminal(o.state) && !waits;
         auto it = done.find(o.intent.event);
         done[o.intent.event] = (it == done.end() ? true : it->second) && ok;
@@ -39,11 +51,12 @@ std::vector<std::string> forgettable(const Orders& orders, const std::map<std::s
     return out;
 }
 
-std::optional<EventResult> event_result(const Orders& orders, const std::string& event, const std::map<std::string, bool>& yes_won) {
+std::optional<EventResult> event_result(const Orders& orders, const std::string& event, const std::map<std::string, bool>& yes_won,
+                                        const std::string& strategy) {
     EventResult r;
     r.close_s = event_close_s(event);
     for (const auto& [cid, o] : orders.all()) {
-        if (o.intent.event != event || o.filled_e2 <= 0) continue;
+        if (o.intent.event != event || o.filled_e2 <= 0 || (!strategy.empty() && strategy_of(cid) != strategy)) continue;
         const auto w = yes_won.find(o.intent.ticker);
         if (w == yes_won.end()) return std::nullopt;
         const bool won = (o.intent.side == Buy::Yes) == w->second;
@@ -78,22 +91,28 @@ std::string signed_dollars(int64_t e6) {
     return std::string(cents > 0 ? "+$" : "-$") + money::format(cents > 0 ? cents : -cents, 2);
 }
 
-StopState stop_state(const std::map<std::string, EventResult>& results, const std::map<std::string, int64_t>& waiting, int64_t now_s,
-                     const StopSettings& s) {
+StopState stop_state(const Results& results, const std::map<std::string, int64_t>& waiting, int64_t now_s, const StopSettings& s) {
     StopState st;
     const int64_t today = ny_day(now_s);
-    for (const auto& [event, r] : results) {
+    for (const auto& [event, by] : results) {
+        const auto it = by.find(s.strategy);
+        if (it == by.end()) continue;
+        const EventResult& r = it->second;
         st.total_e6 += r.pnl_e6;
         if (ny_day(r.close_s) == today) st.day_e6 += r.pnl_e6;
     }
-    st.stopped = st.total_e6 <= -s.total_stop_e6;
-    st.paused = !st.stopped && st.day_e6 <= -s.day_pause_e6;
+    if (s.basis_e6 <= 0) {
+        st.why = "the balance the loss stops are shares of is unknown";
+        return st;
+    }
+    st.stopped = st.total_e6 <= -s.total_stop_e6();
+    st.paused = !st.stopped && st.day_e6 <= -s.day_pause_e6();
     if (st.stopped) {
-        st.why = "the total loss stop: " + signed_dollars(st.total_e6) + " realized in total (stop at " + signed_dollars(-s.total_stop_e6) +
-                 "); the live test has failed, and only the owner can restart it";
+        st.why = "the total loss stop: " + signed_dollars(st.total_e6) + " realized in total (stop at " + signed_dollars(-s.total_stop_e6()) +
+                 "); the strategy's live test has failed, and only the owner can restart it";
     } else if (st.paused) {
         st.pause_until_s = next_ny_midnight(now_s);
-        st.why = "the daily loss pause: " + signed_dollars(st.day_e6) + " realized today (pause at " + signed_dollars(-s.day_pause_e6) +
+        st.why = "the daily loss pause: " + signed_dollars(st.day_e6) + " realized today (pause at " + signed_dollars(-s.day_pause_e6()) +
                  "); quoting resumes at midnight New York time";
     } else {
         for (const auto& [event, close] : waiting)

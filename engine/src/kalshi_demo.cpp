@@ -68,6 +68,12 @@ struct App {
     std::string journal;
 };
 
+// The demo tool's limits are shares of the demo account's cash when it is first read (plan Decision 95).
+static Verdict demo_check(App& a, const Intent& i, const Orders& orders, int64_t shown_e2, int64_t cash_cents) {
+    if (a.gate.basis_cents() <= 0) a.gate.set_basis(cash_cents);
+    return a.gate.check(i, orders, shown_e2, cash_cents);
+}
+
 static std::string dollars(int64_t cents) {
     char b[32];
     std::snprintf(b, sizeof b, "%s$%lld.%02lld", cents < 0 ? "-" : "", (long long)(std::llabs(cents) / 100), (long long)(std::llabs(cents) % 100));
@@ -131,7 +137,7 @@ static void print_status(App& a) {
     if (all.empty()) std::printf("No orders on unsettled events in the journal.\n");
     for (auto& [cid, o] : all) std::printf("  %s  %s\n", cid.c_str(), describe(o).c_str());
     std::printf("At risk in total: %s of %s allowed.\n", dollars(a.ledger.orders().total_risk_cents()).c_str(),
-                dollars(a.gate.limits().open_risk_cents).c_str());
+                dollars(a.gate.open_risk_cents()).c_str());
 }
 
 // One contract on market q. A resting order expires after `minutes`, and at the latest 75 seconds before the close.
@@ -175,7 +181,7 @@ static asio::awaitable<int> place(App& a, std::vector<std::string> args, bool re
     if (!cash) { std::fprintf(stderr, "could not read the cash on shard %lld\n", (long long)q->exchange_index); co_return 1; }
 
     Intent i = intent_for(*q, args[1] == "yes" ? Buy::Yes : Buy::No, cents, rest, minutes, "by hand from kalshi_demo");
-    Verdict v = a.gate.check(i, a.ledger.orders(), shown_for(*q, i), *cash);
+    Verdict v = demo_check(a, i, a.ledger.orders(), shown_for(*q, i), *cash);
     if (!v.ok) { std::fprintf(stderr, "risk check refused: %s\n", v.why.c_str()); co_return 1; }
     co_await send_order(a, i);
     if (a.ledger.orders().find(i.client_id)->filled_e2 > 0) {
@@ -491,7 +497,7 @@ asio::awaitable<std::pair<std::string, HttpReply>> submit(App& a, const Quote& q
                                                           const std::string& group = "", std::optional<int64_t> cash = std::nullopt) {
     if (!cash) cash = co_await shard_cash(a.rest, kxbtcd_shard);
     Intent i = intent_for(q, side, cents, rest, 5, why);
-    Verdict v = cash ? a.gate.check(i, a.ledger.orders(), shown_for(q, i), *cash) : Verdict{false, "cash unreadable"};
+    Verdict v = cash ? demo_check(a, i, a.ledger.orders(), shown_for(q, i), *cash) : Verdict{false, "cash unreadable"};
     if (!v.ok) {
         std::printf("   risk check refused: %s\n", v.why.c_str());
         co_return std::pair<std::string, HttpReply>{"", {}};
@@ -884,7 +890,7 @@ static asio::awaitable<int> demo_tests(App& a) {
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
         Intent i = intent_for(m, side, 1, true, 5, why);
         if (expire_s) i.expire_s = expire_s;
-        Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+        Verdict v = cash ? demo_check(a, i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) {
             std::printf("   risk check refused: %s\n", v.why.c_str());
             co_return std::pair<std::string, HttpReply>{"", {}};
@@ -967,7 +973,7 @@ static asio::awaitable<int> demo_tests(App& a) {
         co_await cancel_order(a.rest, bogus, q.ticker);   // opens a connection to the write host (404; costs 2 write tokens)
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
         Intent i = intent_for(q, spot->side, 1, true, 5, "demo-tests: reply cut off");
-        Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+        Verdict v = cash ? demo_check(a, i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) run.skip(s4, "risk check refused: " + v.why);
         else {
             const std::string cid = i.client_id;
@@ -1012,7 +1018,7 @@ static asio::awaitable<int> demo_tests(App& a) {
         size_t from = run.seen.size();
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
         Intent i = intent_for(q, spot->side, 1, true, 5, "demo-tests: sent twice");
-        Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+        Verdict v = cash ? demo_check(a, i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) run.skip("5. duplicate client ID refused", "risk check refused: " + v.why);
         else {
             co_await send_order(a, i);
@@ -1376,7 +1382,7 @@ static asio::awaitable<int> book_test(App& a) {
     auto rest_one = [&](const char* why) -> asio::awaitable<std::string> {
         auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
         Intent i = intent_for(q, spot->side, 1, true, 5, why);
-        Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+        Verdict v = cash ? demo_check(a, i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
         if (!v.ok) {
             std::printf("   risk check refused: %s\n", v.why.c_str());
             co_return "";
@@ -1695,7 +1701,7 @@ static asio::awaitable<int> amend_test(App& a) {
     std::printf("\n1. Rest a 1c %s bid on %s that expires in 60 seconds\n", spot->side_name(), spot->q.ticker.c_str());
     const auto cash = co_await shard_cash(a.rest, kxbtcd_shard);
     const Intent i = intent_for(spot->q, spot->side, 1, true, 1, "amend-test");
-    const Verdict v = cash ? a.gate.check(i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
+    const Verdict v = cash ? demo_check(a, i, a.ledger.orders(), 0, *cash) : Verdict{false, "cash unreadable"};
     if (!v.ok) {
         std::printf("   risk check refused: %s\n", v.why.c_str());
         co_return 1;

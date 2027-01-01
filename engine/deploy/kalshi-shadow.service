@@ -1,12 +1,12 @@
 [Unit]
-Description=E9-M shadow quoting: the quoting rule run on each settled hour's recorded data (holds no key, sends no orders)
+Description=E9-M and E10-M shadow quoting: the quoting rules run on each settled hour's recorded data (holds no key, sends no orders)
 After=network-online.target
 
 [Service]
 Type=oneshot
 User=azureuser
-ExecStart=/home/azureuser/engine/kalshi_shadow --catch-up --data /home/azureuser/recorder/data/raw --params-log /home/azureuser/paper/data/publisher/forecast_log.csv --out /home/azureuser/engine/data/shadow_maker
-# An hour takes a few seconds; the first run catches up on up to six days.
+ExecStart=/home/azureuser/engine/kalshi_shadow --catch-up --data /home/azureuser/recorder/data/raw --params-log /home/azureuser/paper/data/publisher/forecast_log.csv --out /home/azureuser/engine/data/shadow_maker --out-favorite /home/azureuser/engine/data/shadow_favorite
+# An hour takes a few seconds; the first run catches up on up to six days (E10-M's first run too, into its own files).
 TimeoutStartSec=3000
 # The recorder comes first.
 Nice=19

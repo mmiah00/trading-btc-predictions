@@ -28,6 +28,8 @@ struct Intent {
 // Kalshi has one YES book: buying YES is a bid at p, buying NO at q is an ask (selling YES) at 1 - q.
 inline const char* api_side(Buy b) { return b == Buy::Yes ? "bid" : "ask"; }
 inline int64_t yes_price_e4(const Intent& i) { return i.side == Buy::Yes ? i.price_e4 : 10000 - i.price_e4; }
+// The strategy an order belongs to: its client ID up to the first "-" ("e9m", "e10m").
+inline std::string strategy_of(const std::string& client_id) { return client_id.substr(0, client_id.find('-')); }
 
 struct Order {
     Intent intent;
@@ -67,7 +69,8 @@ public:
 
     const Order* find(const std::string& cid) const;
     const Order* by_order_id(const std::string& order_id) const;
-    int64_t event_risk_cents(const std::string& event) const;
+    // At risk on one event: every order's, or only one strategy's.
+    int64_t event_risk_cents(const std::string& event, const std::string& strategy = "") const;
     int64_t total_risk_cents() const;
     std::vector<std::string> in_state(State s) const;
     const std::map<std::string, Order>& all() const { return orders_; }

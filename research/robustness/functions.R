@@ -85,3 +85,45 @@ simulate_tests <- function(c, rate, tilt, blocks = "days", o = stop_settings, se
   })
   as_tibble(t(res))
 }
+
+# ---- E10-M (b_favorite_maker, registered 2027-01-01): resting bids on the favorite, the other side of b_cheap_side_maker's slice ----
+# Needs research/flow/functions.R (score_trades, in_cheap_side, cheap_side_settings, cheap_side_verdict).
+e10m_settings <- modifyList(stop_settings, list(
+  skip_hours = 8:11,             # New York settlement hours left out: events settling 8 a.m. to noon
+  min_ask = NULL, max_ask = NULL, left = NULL))
+
+# Every trade in b_cheap_side_maker's slice, reading one file at a time: the taker paid 10 to under 35 cents for the
+# cheap side 30 to 60 minutes before settlement, so the resting order holds the favorite at 1 - taker_price.
+#   files: parquet files from research/flow/download.R
+cheap_side_slice <- function(files, o = cheap_side_settings) bind_rows(lapply(files, function(f) {
+  t <- score_trades(arrow::read_parquet(f, col_select = c("event", "ticker", "close", "time", "contracts", "yes_price", "taker_yes", "won", "block")))
+  t[in_cheap_side(t, o), c("event", "ticker", "close", "time", "contracts", "taker_yes", "taker_price", "taker_won", "maker_profit")]
+}))
+
+# The settlement hour in New York time (0 to 23) and the New York day of each close.
+ny_close <- function(close) {
+  u <- unique(close); ny <- as.POSIXlt(as.POSIXct(u, origin = "1970-01-01", tz = "UTC"), tz = "America/New_York"); k <- match(close, u)
+  list(hour = ny$hour[k], day = format(ny, "%Y-%m-%d")[k])
+}
+
+# Hours with a scheduled release (as the engine's Schedule::release_hour): a release at or after close - 3600, before close.
+in_release_hour <- function(close, releases) {
+  rel <- sort(releases); if (!length(rel)) return(rep(FALSE, length(close)))
+  j <- findInterval(close - 3600.5, rel) + 1
+  j <= length(rel) & rel[pmin(j, length(rel))] < close
+}
+
+# One candidate fill per event for the stop bootstrap, outside release hours and `skip_hours`, taken as E10-M's one
+# contract and held to settlement. `pick` says which, none of them looking ahead within the window:
+#   "strike":   a strike's cheap side chosen at random among those that traded in the slice, filled at its first trade
+#               there (E10-M rests on one strike and keeps the first contract it gets)
+#   "earliest": the event's earliest trade in the slice, on whichever strike
+# Picking the dearest or cheapest favorite over the whole window would look ahead: a price's extreme is known only later.
+# price is the cheap side's price, won whether the cheap side won (the favorite lost); profit per contract = price - won.
+e10m_candidates <- function(s, releases, o = e10m_settings, pick = "strike", seed = 1) {
+  s <- s[!in_release_hour(s$close, releases) & !ny_close(s$close)$hour %in% o$skip_hours, ]
+  set.seed(seed)
+  s <- if (pick == "earliest") s |> group_by(event) |> slice(which.min(time)) |> ungroup() else
+    s |> group_by(event, ticker, taker_yes) |> slice(which.min(time)) |> group_by(event) |> slice(sample.int(n(), 1)) |> ungroup()
+  s |> transmute(event, close, nyday = ny_close(close)$day, price = taker_price, won = taker_won, profit = taker_price - taker_won) |> arrange(close)
+}

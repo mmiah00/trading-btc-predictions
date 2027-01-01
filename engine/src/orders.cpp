@@ -193,9 +193,10 @@ void Orders::settled(const std::string& event) {
     }
 }
 
-int64_t Orders::event_risk_cents(const std::string& event) const {
+int64_t Orders::event_risk_cents(const std::string& event, const std::string& strategy) const {
     int64_t sum = 0;
-    for (auto& [_, o] : orders_) if (o.intent.event == event) sum += at_risk_cents(o);
+    for (auto& [cid, o] : orders_)
+        if (o.intent.event == event && (strategy.empty() || strategy_of(cid) == strategy)) sum += at_risk_cents(o);
     return sum;
 }
 int64_t Orders::total_risk_cents() const {

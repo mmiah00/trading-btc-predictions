@@ -21,16 +21,20 @@
 //          --params-log FILE publisher/forecast.R's forecast_log.csv: each moment gets the forecast current then
 //          --tape DIR        where the tape goes (default ~/engine/data); --print writes it to stdout instead
 //
-// Quoting E9-M (quote_loop.hpp), on the demo exchange only, with play money: the engine also follows its account
-// (account.hpp), and every 200 ms decides whether to rest, renew or cancel one YES ask per event:
+// Quoting (quote_loop.hpp), on the demo exchange only, with play money: the engine also follows its account
+// (account.hpp), and every 200 ms decides, for each strategy, whether to rest, renew or cancel its one order per event:
 //   kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --quote --journal FILE --releases FILE
+//          --strategies LIST e9m (the default), e10m, or e9m,e10m: E9-M's YES asks on far strikes, E10-M's bids on the
+//                            favorite (plan Section 13). With both, the account may lose 8% of the basis on one event
+//                            instead of 4% (Decision 94), and E10-M keeps off E9-M's strikes
 //          --journal FILE    the order journal (ledger.hpp), replayed at start
 //          --releases FILE   research/calendar/releases.csv: no quotes in hours with a scheduled release
 //          --quote-log FILE  one CSV line per order action and change (default quote_log.csv beside the journal)
 //          --accept-cash     take shard 2's cash as it is at start: only after the owner has looked into a cash
 //                            difference the cash check found (account.hpp)
 // At start, and when it stops, it cancels every resting order on the account and deletes its order groups: the account
-// must be the engine's alone. E9-M's loss stops (stops.hpp) and the cash check (reconcile.hpp) run while it quotes.
+// must be the engine's alone. Each strategy's loss stops (stops.hpp) and the cash check (reconcile.hpp) run while it
+// quotes.
 #include "feeds.hpp"
 #include "kalshi_book.hpp"
 #include "market_feed.hpp"
@@ -40,6 +44,7 @@
 #include "pricer.hpp"
 #include "tape.hpp"
 #include "util.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -56,6 +61,7 @@ std::atomic<bool> stopping{false};
 
 struct Options {
     std::string data, params, params_log, tape, feed, key_dir, venue = "prod", journal, releases, quote_log;
+    std::vector<std::string> strategies{"e9m"};
     int64_t replay_ms = -1, seconds = -1;
     bool print = false, quote = false, accept_cash = false;
 };
@@ -161,6 +167,15 @@ Options parse(int argc, char** argv) {
         else if (a == "--releases") o.releases = value();
         else if (a == "--quote-log") o.quote_log = value();
         else if (a == "--accept-cash") o.accept_cash = true;
+        else if (a == "--strategies") {
+            o.strategies.clear();
+            std::stringstream list(value());
+            for (std::string x; std::getline(list, x, ',');) {
+                if (x != "e9m" && x != "e10m") throw std::invalid_argument("--strategies takes e9m, e10m or both, not " + x);
+                if (std::find(o.strategies.begin(), o.strategies.end(), x) == o.strategies.end()) o.strategies.push_back(x);
+            }
+            if (o.strategies.empty()) throw std::invalid_argument("--strategies needs e9m, e10m or both");
+        }
         else if (a == "--seconds") o.seconds = std::stoll(value());
         else if (a == "--replay") {
             o.replay_ms = parse_iso(value());
@@ -179,6 +194,7 @@ Options parse(int argc, char** argv) {
         if (o.quote_log.empty()) o.quote_log = (fs::path(o.journal).parent_path() / "quote_log.csv").string();
     }
     if (o.accept_cash && !o.quote) throw std::invalid_argument("--accept-cash goes with --quote");
+    if (o.strategies != std::vector<std::string>{"e9m"} && !o.quote) throw std::invalid_argument("--strategies goes with --quote");
     return o;
 }
 
@@ -270,13 +286,21 @@ int live_feed(const Options& o) {
         account->log = [](const std::string& l) { log_line("account: " + l); };
         account->reconcile_cash = true;
         account->accept_cash = o.accept_cash;
-        QuoteSettings qs;
-        if (o.venue == "demo") qs.daily_pause = std::make_pair(7 * 3600 + 45 * 60, 8 * 3600);
-        Schedule schedule(load_releases(o.releases));
+        const Schedule schedule(load_releases(o.releases));
         if (schedule.calendar_end() < wall_ms() / 1000 + 14 * 86400) throw std::runtime_error("the release calendar ends within two weeks");
-        quoting = std::make_unique<QuoteLoop>(io, rest, *ledger, *account, Quoter(qs, std::move(schedule)), RiskGate{}, o.quote_log);
+        std::vector<Quoter> quoters;
+        std::string names;
+        for (const std::string& name : o.strategies) {
+            QuoteSettings qs = name == "e10m" ? e10m_settings() : e9m_settings();
+            if (o.venue == "demo") qs.daily_pause = std::make_pair(7 * 3600 + 45 * 60, 8 * 3600);
+            names += (names.empty() ? "" : " and ") + qs.name;
+            quoters.emplace_back(qs, schedule);
+        }
+        Limits limits;
+        if (quoters.size() > 1) limits.account_event_pct = 8;   // both may hold a contract in the same hour (Decision 94)
+        quoting = std::make_unique<QuoteLoop>(io, rest, *ledger, *account, std::move(quoters), RiskGate(limits), o.quote_log);
         quoting->log = [](const std::string& l) { log_line("quote: " + l); };
-        log_line("quoting E9-M on the " + rest.venue().name + " exchange; journal " + o.journal + " (" +
+        log_line("quoting " + names + " on the " + rest.venue().name + " exchange; journal " + o.journal + " (" +
                  std::to_string(ledger->replayed()) + " lines replayed), quote log " + o.quote_log);
     }
     bool done = false, ticking = false;
@@ -361,7 +385,8 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\nusage: kalshi_engine --feed kalshi --key-dir DIR [--venue prod|demo] | --feed recorder | "
                      "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n"
-                     "       [--quote --journal FILE --releases FILE [--quote-log FILE] [--accept-cash]]   (demo exchange only)\n";
+                     "       [--quote --journal FILE --releases FILE [--strategies e9m,e10m] [--quote-log FILE] [--accept-cash]]\n"
+                     "       (quoting on the demo exchange only)\n";
         return 2;
     }
     std::signal(SIGINT, [](int) { stopping = true; });

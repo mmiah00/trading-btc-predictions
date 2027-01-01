@@ -64,6 +64,7 @@ struct World {
         return size_t(-1);
     }
     void ask(double k, int64_t ask_e4, int64_t size_e2 = 10000) { books[at_strike(k)] = BookQuote{ask_e4 - 100, ask_e4, 100, size_e2}; }
+    void bid(double k, int64_t bid_e4, int64_t size_e2 = 10000) { books[at_strike(k)] = BookQuote{bid_e4, bid_e4 + 100, size_e2, 100}; }
     void p(double k, double v) { p1[at_strike(k)] = v; }
     const std::string& ticker(double k) const { return markets[at_strike(k)].ticker; }
 
@@ -92,7 +93,7 @@ static World quotable() {
     return w;
 }
 
-static const QuoteGate kOpen{true, true, true, ""};
+static const QuoteGate kOpen{true, true, true, "", 100};   // $1 on one event: $25 x 4%
 static Schedule schedule(std::vector<int64_t> releases = {}) {
     releases.push_back(kSettles / 1000 + 365 * 86400);   // the calendar runs a year past the test
     return Schedule(releases);
@@ -122,7 +123,7 @@ static void decision_tests() {
         CHECK(a.intent.rest);
         EQ(a.intent.expire_s, kNow / 1000 + 60);
         CHECK(a.intent.client_id.rfind("e9m-", 0) == 0);
-        CHECK(a.candidate && a.candidate->ask_e4 == 700);
+        CHECK(a.candidate && a.candidate->yes_e4 == 700 && a.candidate->side == Buy::No);
         // The order body Kalshi gets: a post-only YES ask at 7 cents, canceled if trading pauses.
         const std::string body = create_order_body(a.intent, "g1");
         CHECK(body.find("\"side\":\"ask\"") != std::string::npos);
@@ -130,6 +131,40 @@ static void decision_tests() {
         CHECK(body.find("\"post_only\":true") != std::string::npos);
         CHECK(body.find("\"cancel_order_on_pause\":true") != std::string::npos);
         CHECK(body.find("\"expiration_time\":" + std::to_string(kNow / 1000 + 60)) != std::string::npos);
+    });
+
+    test("sizes from the basis: as many contracts as the event's share buys, none when it buys none", [] {
+        World w = quotable();
+        Quoter q(QuoteSettings{}, schedule());
+        Orders orders;
+        QuoteGate g = kOpen;
+        g.event_budget_cents = 400;   // $100 x 4%: NO at 93 cents with its fee, four fit in $4
+        EQ(q.decide(w.at(kNow), orders, g, kNow).intent.count_e2, int64_t(400));
+        EQ(contracts_within(400, 9300, 100), int64_t(4));
+        EQ(contracts_within(100, 9300, 100), int64_t(1));
+        EQ(contracts_within(93, 9300, 100), int64_t(0));     // 93 cents plus a cent of fee is over 93
+        EQ(contracts_within(100'000, 9300, 100), int64_t(100));   // the guard
+        g.event_budget_cents = 90;
+        EQ(q.decide(w.at(kNow), orders, g, kNow).why, std::string("the event's share of the balance is too small for one contract"));
+        g.event_budget_cents = 0;
+        EQ(q.decide(w.at(kNow), orders, g, kNow).why, std::string("the balance orders are sized from is unknown"));
+    });
+
+    test("what is left of a partly filled order keeps resting; nothing new after it ends", [] {
+        World w = quotable();
+        Quoter q(QuoteSettings{}, schedule());
+        Orders orders;
+        QuoteGate g = kOpen;
+        g.event_budget_cents = 400;
+        const std::string cid = rest_it(orders, q.decide(w.at(kNow), orders, g, kNow), kNow * kMs);
+        orders.status("oid-1", cid, "resting", 100, 300, kNow, (kNow + 100) * kMs);   // one of four filled
+        QuoteAction a = q.decide(w.at(kNow + 200), orders, g, kNow + 200);
+        EQ(a.kind, QuoteAction::None);
+        EQ(a.why, std::string(""));                          // still resting, nothing to do
+        orders.status("oid-1", cid, "canceled", 100, 0, kNow, (kNow + 300) * kMs);
+        a = q.decide(w.at(kNow + 3000), orders, g, kNow + 3000);
+        EQ(a.kind, QuoteAction::None);
+        EQ(a.why, std::string("filled in this event"));
     });
 
     test("no order when the account, feed, books, exchange, pause, window or calendar says no", [] {
@@ -306,6 +341,80 @@ static void decision_tests() {
         }
     });
 
+    test("E10-M: a YES bid on the favorite, in its own window, keeping off E9-M's strikes", [] {
+        // 48,200 bid at 88 cents with p1 92%; 48,800 offered at 15 cents with p1 12% (3 cents over: second best).
+        World w({48200, 48800});
+        w.bid(48200, 8800), w.p(48200, 0.92);
+        w.ask(48800, 1500), w.p(48800, 0.12);
+        Quoter q(e10m_settings(), schedule());
+        Orders orders;
+        const int64_t t = kSettles - 2'400'000;   // 40 minutes before settlement
+        const QuoteAction a = q.decide(w.at(t), orders, kOpen, t);
+        EQ(a.kind, QuoteAction::Place);
+        EQ(a.intent.ticker, w.ticker(48200));
+        CHECK(a.intent.side == Buy::Yes);
+        EQ(a.intent.price_e4, int64_t(8800));
+        EQ(yes_price_e4(a.intent), int64_t(8800));
+        EQ(a.intent.count_e2, int64_t(100));   // 88 cents and a cent of fee fit in $1
+        CHECK(a.intent.client_id.rfind("e10m-", 0) == 0);
+        CHECK(a.intent.reason.rfind("E10-M: 1 at YES bid 88 c", 0) == 0);
+        EQ(a.intent.expire_s, t / 1000 + 60);
+        const std::string body = create_order_body(a.intent, "g1");
+        CHECK(body.find("\"side\":\"bid\"") != std::string::npos);
+        CHECK(body.find("\"price\":\"0.8800\"") != std::string::npos);
+        const std::string line = quote_log_head(t, w.at(t), a) + quote_log_tail(a, "");
+        CHECK(line.find(",88.00,yes,") != std::string::npos);
+        // Its window ends 30 minutes before settlement, and an expiry never passes that.
+        EQ(q.decide(w.at(kNow), orders, kOpen, kNow).why, std::string("cutoff"));
+        const int64_t late = kSettles - 1'830'000;
+        EQ(q.decide(w.at(late), orders, kOpen, late).intent.expire_s, kSettles / 1000 - 1800);
+        // A strike E9-M holds is skipped; with the bid taken too, nothing qualifies.
+        QuoteGate g = kOpen;
+        g.taken = {w.ticker(48200)};
+        g.taken_by = "E9-M";
+        const QuoteAction b = q.decide(w.at(t), orders, g, t);
+        EQ(b.intent.ticker, w.ticker(48800));
+        CHECK(b.intent.side == Buy::No);
+        EQ(b.intent.price_e4, int64_t(8500));
+        g.taken.insert(w.ticker(48800));
+        EQ(q.decide(w.at(t), orders, g, t).why, std::string("no strike qualifies"));
+        // Its resting bid is canceled once E9-M takes the strike.
+        const std::string cid = rest_it(orders, a, t * kMs);
+        g.taken = {w.ticker(48200)};
+        const QuoteAction c = q.decide(w.at(t + 200), orders, g, t + 200);
+        EQ(c.kind, QuoteAction::Cancel);
+        EQ(c.cid, cid);
+        EQ(c.why, std::string("E9-M holds this strike"));
+        // E9-M's quoter doesn't see E10-M's order, and E10-M's doesn't see E9-M's.
+        Quoter e9(QuoteSettings{}, schedule());
+        CHECK(!e9.ours(*orders.find(cid)));
+        EQ(e9.decide(w.at(t + 200), orders, kOpen, t + 200).kind, QuoteAction::Place);
+        Orders theirs;
+        rest_it(theirs, e9.decide(w.at(t + 200), Orders{}, kOpen, t + 200), (t + 200) * kMs, "oid-2");
+        EQ(q.decide(w.at(t + 400), theirs, kOpen, t + 400).kind, QuoteAction::Place);
+    });
+
+    test("E10-M: a bid is canceled when p1 falls, when outbid, or on events settling 8 a.m. to noon", [] {
+        World w({48200});
+        w.bid(48200, 8800), w.p(48200, 0.92);
+        Quoter q(e10m_settings(), schedule());
+        Orders orders;
+        const int64_t t = kSettles - 2'400'000;
+        rest_it(orders, q.decide(w.at(t), orders, kOpen, t), t * kMs);
+        EQ(q.decide(w.at(t + 200), orders, kOpen, t + 200).kind, QuoteAction::None);
+        World m = w;
+        m.p(48200, 0.884);
+        EQ(q.decide(m.at(t + 200), orders, kOpen, t + 200).why, std::string("margin"));
+        World o = w;
+        o.bid(48200, 8900);
+        EQ(q.decide(o.at(t + 200), orders, kOpen, t + 200).why, std::string("outbid"));
+        Snapshot nine = w.at(t + 200);
+        nine.settles_ms = kSettles - 7 * 3'600'000;   // 9 a.m. in New York
+        nine.at_ms = nine.settles_ms - 2'400'000;
+        nine.event = kEvent;
+        CHECK(q.decide(nine, orders, kOpen, nine.at_ms).why.find("9:00 New York time are not quoted") != std::string::npos);
+    });
+
     test("client IDs are unique and only ours are touched", [] {
         World w = quotable();
         Quoter q(QuoteSettings{}, schedule());
@@ -388,11 +497,12 @@ static void note_tests() {
         Orders orders;
         const QuoteAction a = q.decide(w.at(kNow), orders, kOpen, kNow);
         const size_t want = columns(std::string(kQuoteLogHeader).substr(0, std::string(kQuoteLogHeader).size() - 1));
-        EQ(want, size_t(20));
+        EQ(want, size_t(21));
         const std::string line = quote_log_head(kNow, w.at(kNow), a) + quote_log_tail(a, "accepted in 80 ms, \"quoted\"");
         EQ(columns(line.substr(0, line.size() - 1)), want);
         CHECK(line.find(",place,") != std::string::npos);
-        QuoteNote n{kNow, kEvent, "e9m-1", w.ticker(48800), "mark60", 700, 0.05, 48500, 600, 700, "60 s after the fill"};
+        CHECK(line.find(",7.00,no,") != std::string::npos);   // the YES price in cents and the side the order buys
+        QuoteNote n{kNow, kEvent, "e9m-1", w.ticker(48800), "mark60", 700, Buy::No, 0.05, 48500, 600, 700, "60 s after the fill"};
         const std::string nl = quote_log_line(n);
         EQ(columns(nl.substr(0, nl.size() - 1)), want);
     });
@@ -427,14 +537,14 @@ static void message_tests() {
 }
 
 // One of our orders on `event`, resting at Kalshi as a NO bid at `no_e4`, with `filled_e2` of it filled.
-static std::string filled_order(Orders& orders, const std::string& event, const std::string& ticker, int64_t no_e4, int64_t filled_e2,
-                                int64_t fee_e4 = 0, const std::string& cid = "e9m-1-1") {
+static std::string filled_order(Orders& orders, const std::string& event, const std::string& ticker, int64_t price_e4, int64_t filled_e2,
+                                int64_t fee_e4 = 0, const std::string& cid = "e9m-1-1", Buy side = Buy::No) {
     Intent i;
     i.client_id = cid;
     i.ticker = ticker;
     i.event = event;
-    i.side = Buy::No;
-    i.price_e4 = no_e4;
+    i.side = side;
+    i.price_e4 = price_e4;
     i.count_e2 = 100;
     i.rest = true;
     orders.add(i, 1);
@@ -482,8 +592,20 @@ static void stop_tests() {
         EQ(u.size(), size_t(1));
         EQ(u.begin()->first, kEvent);
         EQ(u.begin()->second, close);
-        std::map<std::string, EventResult> results{{kEvent, EventResult{close, 110'000, ""}}};
+        Results results;
+        results[kEvent]["e9m"] = EventResult{close, 110'000, ""};
         EQ(unresolved(orders, results, close + 60).size(), size_t(0));
+        // Each strategy's result is its own: E10-M's fill on the event still waits for E10-M's result.
+        Orders both = orders;
+        filled_order(both, kEvent, t1, 7000, 100, 0, "e10m-1-3", Buy::Yes);
+        EQ(filled_strategies(both, kEvent), (std::set<std::string>{"e9m", "e10m"}));
+        EQ(unresolved(both, results, close + 60).size(), size_t(1));
+        EQ(unresolved(both, results, close + 60, "e10m").size(), size_t(1));
+        EQ(unresolved(both, results, close + 60, "e9m").size(), size_t(0));
+        EQ(forgettable(both, results, true, close + 601), (std::vector<std::string>{"KXBTCD-26DEC2715"}));
+        EQ(event_result(both, kEvent, {{t1, false}}, "e10m")->pnl_e6, int64_t(-700'000));   // its YES bid at 70 lost
+        EQ(event_result(both, kEvent, {{t1, false}}, "e9m")->pnl_e6, int64_t(110'000));
+        EQ(event_result(both, kEvent, {{t1, false}})->pnl_e6, int64_t(110'000 - 700'000));
         // Ten minutes after settlement, an event is forgotten; one with a fill only once its result is recorded.
         EQ(forgettable(orders, {}, false, close + 601), (std::vector<std::string>{"KXBTCD-26DEC2715", kEvent}));
         EQ(forgettable(orders, {}, true, close + 601), (std::vector<std::string>{"KXBTCD-26DEC2715"}));
@@ -510,41 +632,62 @@ static void stop_tests() {
     test("the daily pause at -$3 today, until New York midnight; the total stop at -$10", [] {
         const int64_t d27 = ny_to_utc("2026-12-27", "00:00"), d28 = ny_to_utc("2026-12-28", "00:00");
         auto at = [](int64_t c, int64_t e6) { return EventResult{c, e6, ""}; };
-        std::map<std::string, EventResult> r{{"KXBTCD-26DEC2714", at(d27 + 14 * 3600, -1'500'000)},
-                                             {"KXBTCD-26DEC2715", at(d27 + 15 * 3600, -1'490'000)}};
-        StopState st = stop_state(r, {}, d27 + 15 * 3600 + 120);
+        Results r;
+        r["KXBTCD-26DEC2714"]["e9m"] = at(d27 + 14 * 3600, -1'500'000);
+        r["KXBTCD-26DEC2715"]["e9m"] = at(d27 + 15 * 3600, -1'490'000);
+        StopSettings at25;
+        at25.basis_e6 = 25'000'000;   // a $25 account: 12% and 40% are $3 and $10
+        EQ(at25.day_pause_e6(), int64_t(3'000'000));
+        EQ(at25.total_stop_e6(), int64_t(10'000'000));
+        CHECK(stop_state(r, {}, d27 + 15 * 3600 + 120).why.find("unknown") != std::string::npos);   // no basis: no quotes
+        StopState st = stop_state(r, {}, d27 + 15 * 3600 + 120, at25);
         EQ(st.day_e6, int64_t(-2'990'000));
         CHECK(!st.paused && !st.stopped && st.why.empty());
-        r["KXBTCD-26DEC2716"] = at(d27 + 16 * 3600, -10'000);   // exactly -$3.00 today
-        st = stop_state(r, {}, d27 + 16 * 3600 + 60);
+        r["KXBTCD-26DEC2716"]["e9m"] = at(d27 + 16 * 3600, -10'000);   // exactly -$3.00 today
+        st = stop_state(r, {}, d27 + 16 * 3600 + 60, at25);
         CHECK(st.paused && !st.stopped);
         EQ(st.pause_until_s, d28);
         CHECK(st.why.find("daily loss pause: -$3.00 realized today") != std::string::npos);
-        st = stop_state(r, {}, d28);   // midnight: a new day
+        st = stop_state(r, {}, d28, at25);   // midnight: a new day
         CHECK(!st.paused && st.why.empty());
         EQ(st.day_e6, int64_t(0));
         EQ(st.total_e6, int64_t(-3'000'000));
         // the event settling at midnight counts on the new day: -$2.50 then is no pause
-        r["KXBTCD-26DEC2800"] = at(d28, -2'500'000);
-        st = stop_state(r, {}, d28 + 1800);
+        r["KXBTCD-26DEC2800"]["e9m"] = at(d28, -2'500'000);
+        st = stop_state(r, {}, d28 + 1800, at25);
         EQ(st.day_e6, int64_t(-2'500'000));
         CHECK(!st.paused);
         // the total reaches -$10 on a quiet day: the stop
-        r["KXBTCD-26DEC2810"] = at(d28 + 10 * 3600, -100'000);
-        r["KXBTCD-26DEC2905"] = at(d28 + 29 * 3600, -4'400'000);
-        st = stop_state(r, {}, d28 + 30 * 3600);
+        r["KXBTCD-26DEC2810"]["e9m"] = at(d28 + 10 * 3600, -100'000);
+        r["KXBTCD-26DEC2905"]["e9m"] = at(d28 + 29 * 3600, -4'400'000);
+        st = stop_state(r, {}, d28 + 30 * 3600, at25);
         EQ(st.total_e6, int64_t(-10'000'000));
         CHECK(st.stopped && !st.paused);
         CHECK(st.why.find("total loss stop: -$10.00 realized in total") != std::string::npos);
-        StopSettings loose;
-        loose.total_stop_e6 = 20'000'000;
+        StopSettings loose = at25;
+        loose.total_stop_pct = 80;
         CHECK(stop_state(r, {}, d28 + 30 * 3600, loose).paused);   // without the stop, that day's -$4.40 pauses
+        StopSettings at100;
+        at100.basis_e6 = 100'000'000;   // $100: the same results are far from its $12 pause and $40 stop
+        st = stop_state(r, {}, d28 + 30 * 3600, at100);
+        CHECK(!st.paused && !st.stopped && st.why.empty());
+        // Each strategy's stops count only its own results (Decision 94).
+        r["KXBTCD-26DEC2906"]["e10m"] = at(d28 + 30 * 3600, -500'000);
+        EQ(stop_state(r, {}, d28 + 30 * 3600 + 60, at25).total_e6, int64_t(-10'000'000));
+        StopSettings e10m = at25;
+        e10m.strategy = "e10m";
+        st = stop_state(r, {}, d28 + 30 * 3600 + 60, e10m);
+        EQ(st.total_e6, int64_t(-500'000));
+        EQ(st.day_e6, int64_t(-500'000));
+        CHECK(!st.paused && !st.stopped && st.why.empty());
     });
 
     test("a result still unknown 30 minutes after its event's close stops quotes", [] {
         const std::map<std::string, int64_t> waiting{{"KXBTCD-26DEC2716", 1000}};
-        EQ(stop_state({}, waiting, 1000 + 1799).why, std::string(""));
-        CHECK(stop_state({}, waiting, 1000 + 1800).why.find("result of KXBTCD-26DEC2716 is still unknown 30 minutes") != std::string::npos);
+        StopSettings at25;
+        at25.basis_e6 = 25'000'000;
+        EQ(stop_state({}, waiting, 1000 + 1799, at25).why, std::string(""));
+        CHECK(stop_state({}, waiting, 1000 + 1800, at25).why.find("result of KXBTCD-26DEC2716 is still unknown 30 minutes") != std::string::npos);
     });
 
     test("results go in the journal, are replayed, and the first for an event stands", [&] {
@@ -555,15 +698,26 @@ static void stop_tests() {
         {
             Ledger l(path);
             CHECK(!l.keeps_until_result());
-            CHECK(l.result(kEvent, EventResult{close, -890'000, "e9m-1-1 bought NO, \"YES\" won"}, 10));
-            CHECK(!l.result(kEvent, EventResult{close, 110'000, "again"}, 11));
+            CHECK(l.result(kEvent, "e9m", EventResult{close, -890'000, "e9m-1-1 bought NO, \"YES\" won"}, 10));
+            CHECK(!l.result(kEvent, "e9m", EventResult{close, 110'000, "again"}, 11));
+            CHECK(l.result(kEvent, "e10m", EventResult{close, 300'000, "e10m-1-1 bought YES"}, 12));   // another strategy's
             EQ(l.results().size(), size_t(1));
+            EQ(l.result_count(), size_t(2));
+        }
+        {
+            // A journal from before there were two strategies: its results were E9-M's.
+            std::FILE* f = std::fopen(path, "a");
+            std::fputs("{\"ns\":13,\"k\":\"result\",\"event\":\"KXBTCD-26DEC2715\",\"close\":5,\"pnl\":-1,\"detail\":\"old\"}\n", f);
+            std::fclose(f);
         }
         Ledger again(path);
-        EQ(again.results().size(), size_t(1));
-        EQ(again.results().at(kEvent).pnl_e6, int64_t(-890'000));
-        EQ(again.results().at(kEvent).close_s, close);
-        EQ(again.results().at(kEvent).detail, std::string("e9m-1-1 bought NO, \"YES\" won"));
+        EQ(again.results().size(), size_t(2));
+        EQ(again.result_count(), size_t(3));
+        EQ(again.results().at(kEvent).at("e9m").pnl_e6, int64_t(-890'000));
+        EQ(again.results().at(kEvent).at("e9m").close_s, close);
+        EQ(again.results().at(kEvent).at("e9m").detail, std::string("e9m-1-1 bought NO, \"YES\" won"));
+        EQ(again.results().at(kEvent).at("e10m").pnl_e6, int64_t(300'000));
+        EQ(again.results().at("KXBTCD-26DEC2715").at("e9m").pnl_e6, int64_t(-1));
         std::remove(path);
     });
 

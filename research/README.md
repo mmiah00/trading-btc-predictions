@@ -17,6 +17,8 @@ Rscript research/coverage/coverage.R          # which hours are complete (saved 
 
 The server keeps raw files for 21 days after archiving them, so pull at least every two weeks or the files are only in cloud storage.
 
+**Long downloads on the laptop:** start them through `research/keep_awake.sh`, which keeps Windows from sleeping while the command runs and lets it sleep normally once the command ends, for example `research/keep_awake.sh Rscript research/flow/download.R --november`. It keeps the computer awake, not the screen, changes no setting and needs no admin rights; closing the lid or choosing Sleep still sleeps, and on battery the battery keeps draining. Downloads resume after a sleep anyway, so it saves time, not data. They stay off the server: it has under 1 GB of memory and runs the recorder.
+
 An hour is **complete** when Kalshi's index has at least 3,590 of its 3,600 one-second values and all 60 that the settlement averages, neither index channel is silent for more than 5 seconds, Kalshi's ticker for more than 30, and Coinbase's and Bitstamp's quotes for more than 60, and the clock is within 1 ms. `all_venues` also asks it of the other five exchanges. Hours in Kalshi's Thursday pause (3 to 5 a.m. New York time) are set aside. The plan's Phase 0 gate needs two weeks of complete hours in a row. Tests: `Rscript research/coverage/tests/test_coverage.R`
 
 ```r
@@ -62,7 +64,7 @@ Each needs converted data in `data/parquet` that covers the last hour of the eve
 - `Rscript research/nowcast/nowcast.R`: which live price is closest to Kalshi's index right now (below)
 - `Rscript research/market_test/buckets.R`: the Kalshi comparison broken down by strike position (near, middle, far), with one-contract fees
 - `Rscript research/longshot/longshot.R`: experiment E9, whether buying NO on cheap upside strikes pays (below)
-- `Rscript research/maker/shadow_report.R`: E9-M's shadow quoting so far: fill rates and markouts (below)
+- `Rscript research/maker/shadow_report.R [data/shadow_favorite]`: E9-M's (or E10-M's) shadow quoting so far: fill rates and markouts (below)
 - `Rscript research/shape/skew.R`: whether a lopsided shape predicts settlements better than the symmetric one (below)
 - `Rscript research/ladder/ladder.R`: experiment E4, whether a strike priced out of line with its neighbours pays (below)
 - `Rscript research/spike/spike.R`: the spike study, whether Kalshi's prices or width overshoot after a sharp BTC move (below)
@@ -91,7 +93,7 @@ Rscript research/model/predict.R score  # how past decisions have done
 - **Skipped strikes:** strikes within half a Kalshi width of Kalshi's own center are not traded, because near the money only speed or a direction signal could give an edge, and neither has passed its test. If Kalshi's prices can't be fitted, or are crossed across strikes, nothing is traded.
 - **Release hours:** no trade in an hour that contains a CPI report, a jobs report, or an FOMC statement or press conference (`calendar/releases.csv`). BTC moves 6 to 30 times more than usual in the 5 minutes after these, and the volatility forecast doesn't know that yet (see E5 below).
 - **Decision:** buy when the trusted chance is higher than the full cost of one contract, including the fee, by at least 1 cent.
-- **How many:** one contract per trade, with at most $1 at risk on one event (`fixed` and `event_cap` in `model/functions.R`). At $25 a quarter of the Kelly stake is less than one contract for most edges, so Kelly sizing is switched off until the account is bigger (`fixed = NULL` turns it back on). Kalshi rounds the fee up to the cent on each order, which costs one-contract orders the most per contract, and every cost here uses that fee.
+- **How many:** one contract per trade, with at most $1 at risk on one event (`fixed` and `event_cap` in `model/functions.R`). At $25 a quarter of the Kelly stake is less than one contract for most edges, so Kelly sizing is switched off until the account is bigger (`fixed = NULL` turns it back on). Kalshi rounds the fee up to $0.0001 on each fill (`research/fees.R`), and every cost here uses that fee.
 - **On past prices:** with $25, one contract per trade and Kalshi's real fee (version 6), this traded in about one hour in four. Over six months it made +$6.59 deciding 30 minutes before (+2.5¢ per contract) and −$5.21 deciding 15 minutes before (−2.1¢), and neither is clearly different from zero. The worst day lost $1.62. Treat the results as practice.
 
 `Rscript research/model/direction.R` tests direction signals (experiment E7) on past hours. To pass, a signal must beat "BTC stays where it is" and still work a minute later. `flow.R` does the same for buying and selling pressure on Coinbase, from trades downloaded by `flow_download.R`. Neither found anything that predicts the last 15 minutes.
@@ -245,16 +247,17 @@ The rule (`b_longshot_taker` in the registry) was fixed before any of these pric
 
 Tests: `Rscript research/longshot/tests/test_longshot.R`
 
-## E9-M: resting orders, in shadow
+## E9-M and E10-M: resting orders, in shadow
 
-E9-M rests one YES ask per hour on a cheap upside strike, priced from the model's own probability p₁, and scores fills by markouts (plan Section 13; `b_longshot_maker` in the registry). Before any money is at risk, the engine runs the rule on each settled hour's recorded data (`engine/README.md`, "Shadow quoting"). The report reads its CSV files:
+E9-M rests one YES ask per hour on a cheap upside strike, priced from the model's own probability p₁, and scores fills by markouts (plan Section 13; `b_longshot_maker` in the registry). E10-M rests one order per hour buying the favorite at 66–90¢, a YES bid or a YES ask, 60 to 30 minutes before settlement (`b_favorite_maker`). Before any money is at risk, the engine runs both rules on each settled hour's recorded data (`engine/README.md`, "Shadow quoting"). The report reads their CSV files:
 
 ```bash
-engine/deploy/pull_shadow.sh <ip>            # copy them from the server to data/shadow_maker
-Rscript research/maker/shadow_report.R
+engine/deploy/pull_shadow.sh <ip>            # copy them from the server to data/shadow_maker and data/shadow_favorite
+Rscript research/maker/shadow_report.R                          # E9-M
+Rscript research/maker/shadow_report.R data/shadow_favorite     # E10-M
 ```
 
-It shows, for a generous and a strict fill assumption: the share of hours that filled (E9-M needs about a quarter), the markouts at 0, 10, 60 and 300 seconds and at settlement, by time left and session, fills that came while a cancel was in flight, and how orders ended. Markout for a sold YES is price − 100·p₁ in cents, with no maker fee. It is not pass or fail.
+It shows, for a generous and a strict fill assumption: the share of hours that filled (each needs about a quarter), the markouts at 0, 10, 60 and 300 seconds and at settlement, by time left and session, fills that came while a cancel was in flight, and how orders ended. Markout is d·(100·p₁ − price) in cents, d = +1 for a YES bid and −1 for a YES ask, with no maker fee. For E10-M it adds the markouts by side and how often the p₁ margin alone stopped a quote (the shadow week's question, plan Section 13). It is not pass or fail.
 
 Tests: `Rscript research/maker/tests/test_maker.R`
 
@@ -283,9 +286,14 @@ Tests: `Rscript research/spike/tests/test_spike.R`
 
 **Registered test `b_cheap_side_maker`** (December 29, 2026): resting orders filled where the taker paid at least 10 and under 35¢ for its side, 30 to under 60 minutes before settlement, earn more than 0 per contract at settlement, with a 95% interval resampling whole days above 0. On the sampled hours that slice made +1.46¢ (+0.49 to +2.45), flattered by having been picked after looking. Stage 1 runs on the roughly 4,900 other events settling February to October, whose trades no test has read; only if it passes does stage 2 run once on November (logged in `registry/holdout.csv`). A pass at both leads to a registered maker test that quotes the cheap side early in the hour; it trades nothing by itself.
 
+**Stage 1 result (December 31, 2026): passed.** +1.49¢ per contract (+0.91 to +2.04) over 4,901 events on 273 days, about what the sampled hours showed. Moving each limit 20% either way changed little (+1.30 to +1.53¢, all passing), and every calendar month was positive, though June, July and October's intervals reached below zero. One time of day went the other way: events settling 8 a.m. to noon New York time lost −1.71¢ (−3.06 to −0.31; 834 events), when US economic data comes out and stocks open, so takers then likely know something. The other five 4-hour blocks were positive, best 4 to 8 p.m. (+3.94¢). The plateau checks (Decision 90) therefore don't hold; they don't decide this test, registered the day before they existed, but they would fail a test registered now. November printed the six 4-hour blocks beside its verdict, not part of it, to see whether the morning loss repeats (added before any November trade was read).
+
+**November result (December 31, 2026): passed, so the test passed both stages.** +1.94¢ per contract (+0.60 to +3.20) over 703 events on 31 days. Events settling 8 a.m. to noon New York time made −0.21¢ (−3.39 to +3.00): below zero again, though too few events to say much alone, and the only block below zero in both stretches. 8 p.m. to midnight was −0.34¢ in November after +1.20¢ before; the other four blocks were positive, best noon to 4 p.m. (+6.02¢). Next is a maker test that buys the favorite with resting orders 60 to 30 minutes before settlement, E10-M (`b_favorite_maker`, registered January 1, 2027; plan Section 13 and Decision 94). `Rscript research/robustness/e10m_stops.R` gives its groundwork on February to October: the slice by settlement hour (9 and 10 a.m. New York lost; 1 to 7 p.m. made +3.5 to +4.8¢), one contract per strike at its first trade (+1.59¢, +1.25 to +1.93, against +1.88¢ over every trade), and how often a $3 daily pause and a $10 total stop would fire (the $10 stop ends 4–5% of working tests with 1¢ of extra adverse selection).
+
 ```bash
 Rscript research/flow/download.R --stage1       # every other event settling February to October (about ten hours)
 Rscript research/flow/cheap_side.R stage1       # the stage 1 verdict
+Rscript research/flow/download.R --november     # November's trades (about two hours; reads no result)
 Rscript research/flow/cheap_side.R november     # once, only after stage 1 passed (needs November's trades downloaded)
 ```
 

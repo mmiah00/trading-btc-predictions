@@ -36,8 +36,8 @@ Pass rules registered from December 30 on include plateau checks (plan Decision 
 | `registered` | When the definition and pass rule were fixed |
 | `family`, `family_size` | The family it is corrected within, and its size, fixed in advance |
 | `alpha` | One-sided level for the family (0.025, the same bar as a 95% interval excluding zero) |
-| `estimate`, `low`, `high` | The result and its 95% interval, in the test's own units |
-| `p` | One-sided p-value against no effect |
+| `estimate`, `low`, `high` | The result and its 95% interval, in the test's own units (cents per contract for profits) |
+| `p` | One-sided p-value against no effect. A bootstrap with no draw at or below zero records 1 / draws, an upper bound |
 | `holm_p` | Holm-adjusted p within the family |
 | `verdict` | pass, fail, or inconclusive under the test's own rule |
 | `confirmation` | The confirmation run's result, if any (also logged in `holdout.csv`) |
@@ -50,6 +50,7 @@ Pass rules registered from December 30 on include plateau checks (plan Decision 
 | `candidate` | Named, not yet tested; the definition may still be refined |
 | `testing` | Definition and pass rule fixed; test running |
 | `shadow` | Computed live and logged, contributing nothing |
+| `passed` | Passed its registered test, confirmation included, but trades nothing by itself; what it leads to needs its own row and test |
 | `active` | Used by the model |
 | `probation` | Under review after weak recent results |
 | `rejected` | Failed its test, or another version was better |
