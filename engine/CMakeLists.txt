@@ -22,11 +22,12 @@ endif()
 
 # The parts that need no network: money, timing rules, risk limits, order states and the journal, message formats.
 add_library(engine_core STATIC src/money.cpp src/schedule.cpp src/orders.cpp src/risk.cpp src/stops.cpp src/reconcile.cpp src/kalshi_json.cpp src/ledger.cpp
-            src/account_state.cpp)
+            src/account_state.cpp src/probe.cpp)
 target_include_directories(engine_core PUBLIC src)
 target_link_libraries(engine_core PUBLIC ${SIMDJSON_LIB})
 
-# Signed requests to Kalshi. Only the demo exchange's address is defined.
+# Signed requests to Kalshi: the demo exchange, the real exchange's read-only market data address, and its trading
+# address, which only kalshi_live and `kalshi_engine --quote --real-money` use, after checking their key (rest.hpp).
 add_library(engine_net STATIC src/signer.cpp src/rest.cpp src/sync.cpp src/ws.cpp src/account.cpp)
 target_include_directories(engine_net PUBLIC src)
 target_link_libraries(engine_net PUBLIC engine_core Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
@@ -61,6 +62,12 @@ add_executable(kalshi_demo src/kalshi_demo.cpp)
 target_link_libraries(kalshi_demo PRIVATE engine_core engine_net engine_pricing engine_live)
 get_filename_component(ENGINE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../data/engine" ABSOLUTE)   # git-ignored
 target_compile_definitions(kalshi_demo PRIVATE ENGINE_DATA_DIR="${ENGINE_DATA_DIR}")
+
+# The few commands that may touch the real exchange: the cancel-latency probe (plan Decision 85), the kill switch, the
+# balance and the key's permissions. --venue demo rehearses them with play money.
+add_executable(kalshi_live src/kalshi_live.cpp)
+target_link_libraries(kalshi_live PRIVATE engine_core engine_net)
+target_compile_definitions(kalshi_live PRIVATE ENGINE_DATA_DIR="${ENGINE_DATA_DIR}")
 
 add_executable(engine_tests tests/test_engine.cpp)
 target_link_libraries(engine_tests PRIVATE engine_core engine_net)

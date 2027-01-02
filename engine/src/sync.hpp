@@ -61,6 +61,14 @@ asio::awaitable<std::optional<MarketResult>> market_result(Rest& rest, const std
 // Never throws.
 asio::awaitable<std::optional<std::vector<Settlement>>> settlements_for(Rest& rest, const std::string& ticker);
 
+// The calling key as Kalshi lists it (GET /api_keys, matched on the key's ID), to check its permissions before real
+// orders (trading_key_problem). When it can't be found, `error` says why. Never throws.
+struct KeyLookup {
+    std::optional<ApiKey> key;
+    std::string error;
+};
+asio::awaitable<KeyLookup> own_key(Rest& rest, const std::string& key_id);
+
 // Order groups (kalshi_json.hpp). A request on an existing group must name its shard. These never throw except
 // list_groups; check the replies.
 asio::awaitable<HttpReply> create_group(Rest& rest, int64_t contracts, int64_t shard);

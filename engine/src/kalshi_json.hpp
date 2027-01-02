@@ -157,5 +157,24 @@ std::vector<Transfer> parse_transfers(const std::string& body, std::string* curs
 // unreadable or the shard isn't listed.
 std::optional<int64_t> parse_shard_balance_e6(const std::string& body, int64_t exchange_index);
 
+// GET /api_keys (Get API Keys, checked January 1, 2027): {"api_keys": [{"api_key_id", "name", "scopes": [...],
+// "key_type": "rsa" or "ed25519", ...}]}, every key on the account. A key's scopes are fixed when it is made: read,
+// write, and their children (read::portfolio_balance, write::trade, write::transfer, ...); a parent grants its children.
+// A key made without scopes gets read and write, full access.
+struct ApiKey {
+    std::string id, name, key_type;
+    std::vector<std::string> scopes;
+};
+std::vector<ApiKey> parse_api_keys(const std::string& body);
+// Why a key may not trade real money for the engine (plan Decision 88), "" if it may. It must be able to read (orders,
+// fills, positions, cash) and to trade (write::trade: orders and order groups), and nothing more that writes: not write
+// itself, which also moves money between shards and makes keys, nor write::transfer or any other write permission.
+std::string trading_key_problem(const ApiKey& k);
+// POST /api_keys (Create API Key, checked January 1, 2027): registers a key whose private half stays where it was made,
+// {"name", "public_key" (PEM), "scopes"}. The calling key needs the full write permission. Its reply (HTTP 201):
+// {"api_key_id"}, "" if unreadable. DELETE /api_keys/{id} revokes one for good.
+std::string api_key_body(const std::string& name, const std::string& public_key_pem, const std::vector<std::string>& scopes);
+std::string parse_api_key_created(const std::string& body);
+
 // "2026-12-27T21:30:10.123Z" as milliseconds since 1970 (0 if unreadable).
 int64_t rfc3339_ms(const std::string& s);

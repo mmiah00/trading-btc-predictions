@@ -268,3 +268,25 @@ asio::awaitable<CancelAll> cancel_all(Rest& rest, Ledger& ledger) {
     if (out.rounds > 3) out.rounds = 3;
     co_return out;
 }
+
+asio::awaitable<KeyLookup> own_key(Rest& rest, const std::string& key_id) {
+    KeyLookup out;
+    HttpReply r;
+    try {
+        r = co_await rest.call(http::verb::get, "/api_keys");
+    } catch (const std::exception& e) {
+        r.error = e.what();
+    }
+    if (!http_ok(r)) {
+        out.error = "GET /api_keys failed: " + (r.status ? "HTTP " + std::to_string(r.status) + " " + reply_code(r.body) : r.error);
+        co_return out;
+    }
+    const auto keys = parse_api_keys(r.body);
+    for (const auto& k : keys)
+        if (k.id == key_id) {
+            out.key = k;
+            co_return out;
+        }
+    out.error = "the key isn't among the " + std::to_string(keys.size()) + " keys Kalshi lists for the account";
+    co_return out;
+}

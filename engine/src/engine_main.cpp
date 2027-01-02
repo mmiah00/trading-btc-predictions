@@ -1,9 +1,10 @@
 // The engine's live loop (plan Decision 84): each second it prices every strike of the event settling next from the
 // model's forecast and the relayed index, and writes the model tape (Decision 21, tape.hpp). It sends no orders unless
-// told to quote, and then only on the demo exchange.
+// told to quote: on the demo exchange, or on the real one only with --real-money and the engine's own trading key.
 //
 // Live, it takes Kalshi's books and the relayed index from its own WebSocket (--feed kalshi, market_feed.hpp), as
-// they arrive. Its key only signs the connection, and the real exchange's address is read-only (rest.hpp). With
+// they arrive. Without --quote its key only signs the connection, and the real exchange's address is read-only
+// (rest.hpp). With
 // --feed recorder it reads the recorder's files instead, as the dashboard publisher does: the recorder flushes them
 // every 5 seconds, so inputs can be up to about 5 seconds late; the tape records each input's age. Replays always read
 // the recorder's files and are exact: each second sees only what the recorder had received by then.
@@ -21,9 +22,15 @@
 //          --params-log FILE publisher/forecast.R's forecast_log.csv: each moment gets the forecast current then
 //          --tape DIR        where the tape goes (default ~/engine/data); --print writes it to stdout instead
 //
-// Quoting (quote_loop.hpp), on the demo exchange only, with play money: the engine also follows its account
-// (account.hpp), and every 200 ms decides, for each strategy, whether to rest, renew or cancel its one order per event:
+// Quoting (quote_loop.hpp): the engine also follows its account (account.hpp), and every 200 ms decides, for each
+// strategy, whether to rest, renew or cancel its one order per event:
 //   kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --quote --journal FILE --releases FILE
+//   kalshi_engine --feed kalshi --venue prod --key-dir ~/.kalshi-trade --quote --real-money --journal FILE ...
+//          --real-money      quote on the real exchange (plan Decision 88). Before anything else the engine asks Kalshi
+//                            for the account's keys and stops unless its key has read and write::trade and no other
+//                            write permission (trading_key_problem, kalshi_json.hpp): a key that can place and cancel
+//                            orders but can't move money or make keys. For use once the plan's Section 14
+//                            prerequisites have passed
 //          --strategies LIST e9m (the default), e10m, or e9m,e10m: E9-M's YES asks on far strikes, E10-M's bids on the
 //                            favorite (plan Section 13). With both, the account may lose 8% of the basis on one event
 //                            instead of 4% (Decision 94), and E10-M keeps off E9-M's strikes
@@ -63,7 +70,7 @@ struct Options {
     std::string data, params, params_log, tape, feed, key_dir, venue = "prod", journal, releases, quote_log;
     std::vector<std::string> strategies{"e9m"};
     int64_t replay_ms = -1, seconds = -1;
-    bool print = false, quote = false, accept_cash = false;
+    bool print = false, quote = false, accept_cash = false, real_money = false;
 };
 
 std::optional<fs::file_time_type> mtime(const fs::path& p) {
@@ -167,6 +174,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--releases") o.releases = value();
         else if (a == "--quote-log") o.quote_log = value();
         else if (a == "--accept-cash") o.accept_cash = true;
+        else if (a == "--real-money") o.real_money = true;
         else if (a == "--strategies") {
             o.strategies.clear();
             std::stringstream list(value());
@@ -188,12 +196,15 @@ Options parse(int argc, char** argv) {
     if (o.feed == "kalshi" && o.key_dir.empty()) throw std::invalid_argument("--feed kalshi needs --key-dir");
     if (o.venue != "prod" && o.venue != "demo") throw std::invalid_argument("--venue must be prod or demo");
     if (o.quote) {
-        // The real exchange's address is read-only (rest.hpp); real orders need a trading key and venue (Plan Phase 4).
-        if (o.feed != "kalshi" || o.venue != "demo") throw std::invalid_argument("--quote needs --feed kalshi --venue demo");
+        if (o.feed != "kalshi") throw std::invalid_argument("--quote needs --feed kalshi");
+        // Real orders only when asked for in so many words, and with a key that passes the check at start.
+        if (o.venue == "prod" && !o.real_money)
+            throw std::invalid_argument("--quote on the production exchange trades real money: add --real-money, with the engine's trading key");
         if (o.journal.empty() || o.releases.empty()) throw std::invalid_argument("--quote needs --journal and --releases");
         if (o.quote_log.empty()) o.quote_log = (fs::path(o.journal).parent_path() / "quote_log.csv").string();
     }
     if (o.accept_cash && !o.quote) throw std::invalid_argument("--accept-cash goes with --quote");
+    if (o.real_money && !(o.quote && o.venue == "prod")) throw std::invalid_argument("--real-money goes with --quote --venue prod");
     if (o.strategies != std::vector<std::string>{"e9m"} && !o.quote) throw std::invalid_argument("--strategies goes with --quote");
     return o;
 }
@@ -268,7 +279,8 @@ int live_feed(const Options& o) {
     asio::io_context io(1);
     asio::ssl::context tls(asio::ssl::context::tls_client);
     tls.set_default_verify_paths();
-    Rest rest(tls, o.venue == "demo" ? demo_venue() : prod_data_venue(), &signer);
+    // The real exchange's trading address only for real-money quoting; otherwise its read-only market data address.
+    Rest rest(tls, o.venue == "demo" ? demo_venue() : o.real_money ? prod_trading_venue() : prod_data_venue(), &signer);
     MarketFeed feed(io, tls, rest, &signer);
     feed.log = [](const std::string& l) { log_line("feed: " + l); };
     std::unique_ptr<TapeWriter> tape;
@@ -308,6 +320,12 @@ int live_feed(const Options& o) {
     asio::co_spawn(
         io,
         [&]() -> asio::awaitable<void> {
+            if (o.real_money) {
+                const KeyLookup k = co_await own_key(rest, signer.key_id());
+                const std::string why = k.key ? trading_key_problem(*k.key) : k.error;
+                if (!why.empty()) throw std::runtime_error("this key may not trade real money: " + why);
+                log_line("real money: key \"" + k.key->name + "\" can place and cancel orders, but can't move money or make keys");
+            }
             co_await feed.start(std::chrono::seconds(0));
             if (quoting) {
                 const bool ready = co_await account->start(true, std::chrono::seconds(15));
@@ -385,8 +403,8 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\nusage: kalshi_engine --feed kalshi --key-dir DIR [--venue prod|demo] | --feed recorder | "
                      "--replay TIME\n       [--seconds N] [--print] [--data DIR] [--params FILE] [--params-log FILE] [--tape DIR]\n"
-                     "       [--quote --journal FILE --releases FILE [--strategies e9m,e10m] [--quote-log FILE] [--accept-cash]]\n"
-                     "       (quoting on the demo exchange only)\n";
+                     "       [--quote --journal FILE --releases FILE [--strategies e9m,e10m] [--quote-log FILE] [--accept-cash]\n"
+                     "        [--real-money: quote on the production exchange, with the engine's trading key]]\n";
         return 2;
     }
     std::signal(SIGINT, [](int) { stopping = true; });

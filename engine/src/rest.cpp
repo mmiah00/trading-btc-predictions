@@ -51,6 +51,7 @@ asio::awaitable<HttpReply> Rest::call(http::verb method, std::string path, std::
         }
         bool reused = c != nullptr;
         out = HttpReply{};
+        out.reused = reused;
         try {
             if (!c) c = co_await open(host);
             std::string target = v_.prefix + path;

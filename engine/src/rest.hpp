@@ -16,9 +16,11 @@ namespace beast = boost::beast;
 // Where to send requests. Kalshi answers reads (GET) only on a separate host and refuses them on the trading host
 // with HTTP 410 read_endpoint_moved (seen December 29, 2026).
 //
-// Only the demo exchange can take orders. The real exchange is here for market data alone: its venue is read-only,
-// Rest refuses anything but GET on it (before sending), and it names no trading host. The engine cannot reach real
-// money until someone deliberately adds that address (Plan Phase 4).
+// The real exchange has two venues. Its market data venue is read-only: Rest refuses anything but GET on it (before
+// sending), and it names no trading host. The recorder's engine, the tape and shadow quoting use only that one. Its
+// trading venue (plan Decision 88) is used only by kalshi_live and by `kalshi_engine --quote --real-money`, and both
+// first check with Kalshi that their key may place and cancel orders but not move money or make keys
+// (trading_key_problem in kalshi_json.hpp).
 struct KalshiVenue {
     std::string name, rest_host, ws_host, read_host, prefix = "/trade-api/v2", ws_path = "/trade-api/ws/v2";
     bool read_only = false;
@@ -33,11 +35,19 @@ inline KalshiVenue prod_data_venue() {
     v.read_only = true;
     return v;
 }
+// Kalshi's real exchange, for real orders (docs.kalshi.com "API environments", checked January 1, 2027): writes go to
+// the trading host, reads to the read host (the trading host stops taking GETs on January 14, 2027). The private
+// channels stay on the shared WebSocket host: Kalshi's dedicated user host carries only fill and user_orders, not
+// market_positions or order_group_updates.
+inline KalshiVenue prod_trading_venue() {
+    return {"production", "external-api.kalshi.com", "external-api-ws.kalshi.com", "external-api-read.kalshi.com"};
+}
 
 struct HttpReply {
     int status = 0;          // 0: no reply (timeout or dropped connection). For a write, the outcome is then unknown.
     std::string body, error;
     int64_t sent_ns = 0, recv_ns = 0;
+    bool reused = false;     // sent on a kept-alive connection (false: a new TCP and TLS connection came first)
 };
 
 // Signed HTTPS requests over kept-alive connections, reads to the read host and writes to the trading host. Runs on

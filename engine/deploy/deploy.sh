@@ -4,9 +4,11 @@
 #                           and writes ~/engine/data/engine_tape, always on
 #   kalshi-shadow.timer     E9-M's and E10-M's shadow quoting on each settled hour, into ~/engine/data/shadow_maker and
 #                           ~/engine/data/shadow_favorite (hourly)
-# Neither sends orders. The engine signs its WebSocket with the recorder's read-only key (~/.kalshi), and the real
-# exchange's address is read-only in its code. Shadow quoting reads the recorder's files. Both read the forecast the
-# dashboard's publisher makes (publisher/deploy/deploy.sh), and restart neither. The tape is copied to Azure by the
+#   kalshi_live             installed only, for the owner to run by hand: the cancel-latency probe (plan Decision 85)
+#                           and the kill switch, with the engine's own trading key in ~/.kalshi-trade (Decision 88)
+# Neither service sends orders. The engine signs its WebSocket with the recorder's read-only key (~/.kalshi) and,
+# without --quote, uses only the real exchange's read-only address. Shadow quoting reads the recorder's files. Both
+# read the forecast the dashboard's publisher makes (publisher/deploy/deploy.sh), and restart neither. The tape is copied to Azure by the
 # recorder's archive job (recorder/deploy/deploy_ops.sh) and alerted on by its health check.
 set -euo pipefail
 ip=${1:?usage: deploy.sh <public-ip>}
@@ -20,7 +22,7 @@ for t in "engine_tests research/calendar/releases.csv" pricing_tests shadow_test
   engine/build-deploy/$t > /dev/null 2>&1 || { engine/build-deploy/$t | grep -v '^ok'; exit 1; }
 done
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-for b in kalshi_engine kalshi_shadow; do strip -o "$stage/$b" "engine/build-deploy/$b"; done
+for b in kalshi_engine kalshi_shadow kalshi_live; do strip -o "$stage/$b" "engine/build-deploy/$b"; done
 cp engine/deploy/kalshi-engine.service engine/deploy/kalshi-shadow.service engine/deploy/kalshi-shadow.timer "$stage/"
 
 echo "--- copying"
@@ -32,8 +34,8 @@ ssh -i "$key" "$host" 'set -e
 before() { systemctl show "$1" -p ActiveEnterTimestamp --value; }
 recorder_before=$(before kalshi-recorder); publisher_before=$(before where-btc-publisher)
 cd ~/engine
-if ldd incoming/kalshi_engine incoming/kalshi_shadow | grep "not found"; then echo "a library is missing on the server"; exit 1; fi
-install -m 755 incoming/kalshi_engine incoming/kalshi_shadow .
+if ldd incoming/kalshi_engine incoming/kalshi_shadow incoming/kalshi_live | grep "not found"; then echo "a library is missing on the server"; exit 1; fi
+install -m 755 incoming/kalshi_engine incoming/kalshi_shadow incoming/kalshi_live .
 sudo install -m 644 incoming/kalshi-engine.service incoming/kalshi-shadow.service incoming/kalshi-shadow.timer /etc/systemd/system/
 rm -r incoming
 sudo systemctl daemon-reload

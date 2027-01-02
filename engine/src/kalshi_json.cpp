@@ -421,3 +421,51 @@ std::optional<int64_t> parse_shard_balance_e6(const std::string& body, int64_t e
     }
     return std::nullopt;
 }
+
+std::vector<ApiKey> parse_api_keys(const std::string& body) {
+    std::vector<ApiKey> out;
+    dom::element doc;
+    dom::array a;
+    if (!parse(body, doc) || doc["api_keys"].get_array().get(a)) return out;
+    for (dom::element k : a) {
+        ApiKey x{text(k, "api_key_id"), text(k, "name"), text(k, "key_type"), {}};
+        dom::array sc;
+        if (!k["scopes"].get_array().get(sc))
+            for (dom::element e : sc) {
+                std::string_view v;
+                if (!e.get_string().get(v)) x.scopes.emplace_back(v);
+            }
+        if (!x.id.empty()) out.push_back(std::move(x));
+    }
+    return out;
+}
+
+std::string trading_key_problem(const ApiKey& k) {
+    bool read = false, trade = false, full = false;
+    std::string extra;
+    for (const auto& s : k.scopes) {
+        if (s == "read") read = true;
+        else if (s == "write::trade") trade = true;
+        else if (s == "write" || s.starts_with("write::")) {
+            full = full || s == "write";
+            extra += (extra.empty() ? "" : ", ") + s;
+        }
+    }
+    if (!extra.empty())
+        return "the key also has " + extra + (full ? " (full write access: it can move money between shards and make keys)" : "") +
+               "; make one with only read and write::trade";
+    if (!read) return "the key can't read the account (no read permission); make one with read and write::trade";
+    if (!trade) return "the key can't place orders (no write::trade permission); make one with read and write::trade";
+    return "";
+}
+
+std::string api_key_body(const std::string& name, const std::string& public_key_pem, const std::vector<std::string>& scopes) {
+    std::string b = "{\"name\":" + json_quote(name) + ",\"public_key\":" + json_quote(public_key_pem) + ",\"scopes\":[";
+    for (size_t k = 0; k < scopes.size(); ++k) b += (k ? "," : "") + json_quote(scopes[k]);
+    return b + "]}";
+}
+
+std::string parse_api_key_created(const std::string& body) {
+    dom::element doc;
+    return parse(body, doc) ? text(doc, "api_key_id") : "";
+}

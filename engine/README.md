@@ -1,8 +1,8 @@
 # Order engine
 
-Will place and track orders on Kalshi, first on the demo exchange and later with real money. Only the demo exchange can take orders: the real exchange's address is in the code for market data alone, and `rest` refuses anything but GET there, so nothing here can trade real money.
+Places and tracks orders on Kalshi: on the demo exchange with play money, and on the real exchange only through `kalshi_live` and `kalshi_engine --quote --real-money` ("Real money", below). Both first ask Kalshi for the account's keys and refuse unless their key can place and cancel orders but can't move money or make keys (only the `read` and `write::trade` permissions, plan Decision 88). Everything else uses the real exchange's read-only market data address, where `rest` refuses anything but GET before sending.
 
-It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part reads market data and sends no orders. With `--quote` it also runs E9-M with real orders, and with `--strategies e9m,e10m` E10-M beside it, on the demo exchange only ("Live quoting", below).
+It also prices every strike of the next settlement once a second from the model, and writes what it saw and computed to the model tape (`kalshi_engine`, below). That part reads market data and sends no orders. With `--quote` it also runs E9-M with real orders, and with `--strategies e9m,e10m` E10-M beside it: on the demo exchange, and on the real one only with `--real-money`, once the plan's Section 14 prerequisites pass ("Live quoting", below).
 
 ## Build and test
 
@@ -28,12 +28,12 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `orders` | Follows each order from intent to filled, canceled or rejected. Kalshi's word always wins. Out-of-date updates are ignored, and a fill seen twice counts once. An order whose fate is unknown (a timeout or server error) counts as filled until Kalshi says otherwise. |
 | `risk` | Checks every order before it goes out, with its limits as shares of the basis (plan Decision 95; the amounts are at $25): at most 4% at risk on one event ($1), 8% across all events ($2), enough cash, a taking order no larger than a quarter of the size shown in the book, at most 100 contracts in one order (a guard against a wrong balance reading), and a halt after losing 100% in a New York day ($25, counted from each event's result, which `quote_loop` gives it). Until the basis is set, it refuses every order. |
 | `tokens` | Kalshi's rate limit (orders cost 10 tokens, cancels 2). Keeps a reserve so cancels still go through when orders have used up the budget. |
-| `kalshi_json` | Builds order requests and reads Kalshi's replies, order updates and fills. Says what a reply means: accepted, rejected, unknown (look it up, don't resend), rate-limited or paused. |
+| `kalshi_json` | Builds order requests and reads Kalshi's replies, order updates and fills. Says what a reply means: accepted, rejected, unknown (look it up, don't resend), rate-limited or paused. Reads Kalshi's list of the account's API keys, and `trading_key_problem` says why a key may not trade real money: it must have `read` and `write::trade` and no other write permission. |
 | `ledger` | Writes every step to a journal on disk before acting on it, and rebuilds the orders from it after a restart. A line cut short by a crash is skipped; it was never acted on. It also keeps the basis, the account's balance at the test's first start that every size, limit and stop is a share of (written once), each settled event's realized result, and, while quoting, holds an event our orders filled on until its result is recorded. |
 | `account_state` | Applies the private WebSocket channels (`fill`, `user_orders`, `market_positions`, `order_group_updates`) to the journal, a table of positions and the engine's order groups, and compares the journal with Kalshi's records: positions per market, and fills that add up to what each order reports. Notes orders and fills that aren't the engine's, and keeps every order group trigger. No network, so it is tested offline. |
 | `signer` | Signs each request with the API key (Ed25519 or RSA), as the recorder does. Refuses a private key that other users on the computer can read. |
-| `rest` | HTTPS requests to Kalshi over kept-alive connections. Reads go to Kalshi's separate read host, everything else to the main one. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. Two addresses: the demo exchange, and the real exchange's market data, which is read-only (anything but GET throws before sending). |
-| `sync` | Brings the journal up to date from Kalshi's REST records (orders, fills, positions, cash), cancels one order (naming its market, so Kalshi sends the cancel to the right exchange shard), makes, triggers, resets and deletes order groups (naming their shard), and the kill switch: Cancel All, trigger every order group, then check and cancel what's left. |
+| `rest` | HTTPS requests to Kalshi over kept-alive connections. Reads go to Kalshi's separate read host, everything else to the main one. A read that fails or is rate-limited is tried again; an order request never is, since its outcome must be looked up. Three addresses: the demo exchange; the real exchange's market data, which is read-only (anything but GET throws before sending); and the real exchange's trading address, used only by `kalshi_live` and real-money quoting. Each reply notes whether it came on a kept-alive connection. |
+| `sync` | Brings the journal up to date from Kalshi's REST records (orders, fills, positions, cash), cancels one order (naming its market, so Kalshi sends the cancel to the right exchange shard), makes, triggers, resets and deletes order groups (naming their shard), and the kill switch: Cancel All, trigger every order group, then check and cancel what's left. Also finds the calling key in Kalshi's list of keys (`own_key`). |
 | `ws` | One signed WebSocket connection to Kalshi that reconnects by itself (with growing pauses) and drops a connection that goes quiet for 30 seconds. |
 | `account` | The engine's live view of its account: the restart procedure (kill switch, delete old order groups, connect, subscribe, then rebuild from REST and compare with the journal), the same check after every reconnect and every minute, one order group per event with a limit of `group_limit` contracts, which the quoting engine sets from the basis to the most one order could take (1 at $25; deleted once the event settles), the kill switch while running, and `ready()`, the gate for new orders. A triggered group or the kill switch halts the account until a person restarts the engine. While quoting it also runs the cash check (`reconcile`) at start and about hourly while nothing rests; a difference seen twice stops trading until a restart. |
 | `reconcile` | The cash check, with no network: between two readings of shard 2's cash, every change must be one of Kalshi's own fills (the price of the side given plus the fee), settlements ($1 a contract that won) or shard transfers, to $0.0001; and each event's result in the journal must match Kalshi's settlement. Tested offline and on the demo account's whole history. |
@@ -48,6 +48,7 @@ cmake -S . -B build -DSANITIZE=ON    # also catches memory errors; slower
 | `quoter` | One strategy's order decisions from the pricing snapshot and the journal, with no network (E9-M's and E10-M's settings; each touches only orders whose client IDs begin with its prefix, `e9m-` or `e10m-`): rest one order per event (a YES ask is a NO bid, a YES bid buys YES) of as many whole contracts as the event's share of the basis buys at its price, fee included (one at $25; none if it buys none), keep what is left of a partly filled order resting, wait on an order that is sent, unanswered or being canceled, cancel when the rule, the schedule, a pause, the feed or the account says so, or when a strategy it gives way to takes the strike (E10-M to E9-M), renew the 60-second expiry 30 seconds before it lapses (never past the rule's cutoff), and no more orders in an event after a fill. Also the quote log's lines, with marks 10, 60 and 300 seconds after each fill. Tested offline. |
 | `stops` | Each strategy's loss stops, with no network (plan Decisions 80, 93, 94 and 95), counting only its own results: each event's realized result from the strategy's fills and its markets' results; a pause until New York midnight once a New York day's results reach −12% of the basis (−$3 at $25); the total stop at −40% (−$10); no quotes until the basis is known; and no quotes while a filled event's result is still unknown 30 minutes after its close. Tested offline. |
 | `quote_loop` | Runs each strategy's `quoter` and sends what it decides, one request at a time per strategy: the event's order group from `account`, the risk gate and the journal with nothing awaited between them (so each strategy's order is checked against the other's), then the order; an unclear answer is looked up, never resent. Renews with an expiry-only amend, which keeps the order's place in the queue. Reads Kalshi's exchange status every 30 seconds, and runs the kill switch when the engine stops. Every 20 seconds it looks up the result of each settled event our orders filled on and records each strategy's result, all at once; each tick it checks each strategy's loss stops. A strategy at its total stop cancels and quotes no more; once every strategy running is there, the kill switch runs. |
+| `probe` | The cancel-latency probe's parts that need no network: where a 1¢ bid can rest without filling (on the next event with 15 minutes left, the strike with the highest YES bid, if it is 30¢ or more) and the median and 95th percentile by nearest rank. Tested offline. |
 | `shadow` | Runs a rule on recorded data with no orders and fills the hypothetical orders from the trades that followed, under a generous and a strict assumption about the queue: YES asks from takers buying YES, YES bids from takers selling it. Marks each fill to p₁ 10, 60 and 300 seconds later and to Kalshi's result. |
 
 Taking orders are immediate-or-cancel. Resting orders are post-only, have an expiry time, and are canceled if Kalshi pauses trading.
@@ -160,7 +161,7 @@ It is not pass or fail. It tests the code, bounds the fill rate, and shows wheth
 
 ## Live quoting (E9-M and E10-M, demo exchange)
 
-`kalshi_engine --quote` runs E9-M with real orders (plan Section 13): the `maker` rule, every 200 ms, on the engine's own pricing and book feed. `--strategies e9m,e10m` runs E10-M beside it (`--strategies e10m` alone, too). Only on the demo exchange, with play money: the real exchange's address is read-only, and trading there needs its own key and venue (Plan Phase 4, Decision 88).
+`kalshi_engine --quote` runs E9-M with real orders (plan Section 13): the `maker` rule, every 200 ms, on the engine's own pricing and book feed. `--strategies e9m,e10m` runs E10-M beside it (`--strategies e10m` alone, too). On the demo exchange with play money; on the real exchange only with `--venue prod --real-money --key-dir ~/.kalshi-trade`, once the plan's Section 14 prerequisites pass. With `--real-money` the engine first asks Kalshi for the account's keys and stops unless its key has only `read` and `write::trade` ("Real money", below).
 
 ```bash
 build/kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --params forecast.json \
@@ -204,8 +205,62 @@ build/kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --params
 - **`cash-test`:** from $0 before anything reached shard 2, Kalshi's records (a $25.00 transfer, 18 fills for −$1.7186, 15 settlements for +$3.00) explain the $26.2814 there exactly; starting from a made-up reading in the middle works too, and a cent too much is caught.
 - **Cash check in the engine:** started from $0, the start check explained the whole history and the account was ready; started from a reading $1 off, it found "−$1.0000 unexplained" and the account stayed not ready; restarted with `--accept-cash`, it took the cash as it was and was ready.
 
+**E9-M and E10-M together (January 1, 21:30–22:35 UTC, `--strategies e9m,e10m`, on a copy of the demo journal with its $26.28 basis).**
+- **Start:** "at most $1.05 at risk on one event for each strategy, $2.10 for the account, and $2.10 at once; each strategy's daily pause at $3.15 and total stop at $10.51 of its own results; … order groups of 2 contracts". An old quote log, with the columns before `side`, was refused at start as intended.
+- **E9-M:** two fills, one in each event: a 6¢ YES ask filled 2 seconds after it was placed, and a 4¢ one after 1 minute 50 seconds and three expiry renewals (86–101 ms). The first event's result was looked up and recorded as E9-M's, +$0.06, and the cash check explained every change ($26.28 → $25.34 → $25.38).
+- **E10-M:** held off while the first event was inside its 30-minute cutoff, then found no strike to quote in its window (22:00–22:30): the demo's books, which don't follow the real BTC price, never offered a favorite at 66–90¢ a margin away from p₁. Its YES bids are exercised in the shadow replay instead, and a resting YES bid through the API in `amend-test`.
+- **Stop:** the kill switch left nothing resting and triggered the event's order group, as it does every group.
+
 Not applied yet, as in `maker`: E1's index-move threshold and maximum quote age (Decision 82). L, the cancel latency in the margin, is still the 1-second placeholder until it is measured in production.
+
+## Real money: the trading key and `kalshi_live`
+
+`build/kalshi_live` holds the few commands that may touch the real exchange. On the server it signs with the engine's own trading key in `~/.kalshi-trade/` (`key_id`, `private_key.pem`), a key that can place and cancel orders but can't move money or make keys, and that can be revoked at any time (plan Decision 88). `--venue demo` runs the same commands on the demo exchange with play money, as a rehearsal. On production every command that writes needs `--real-money`; the rest get a read-only address.
+
+```bash
+kalshi_live check-key                  # the key's permissions as Kalshi lists them, and whether it may trade; cash; resting orders
+kalshi_live balance                    # cash, in total and on each shard
+kalshi_live orders                     # resting orders at Kalshi
+kalshi_live --real-money latency-probe # the cancel-latency probe, 300 cycles (about 10 minutes); latency-probe 100 for fewer
+kalshi_live --real-money cancel-all    # the kill switch
+```
+
+**Making the trading key.** Kalshi's website may not offer a choice of permissions, but its API does: a key with full access can register a public key as a new key with only `read` and `write::trade`. So the key pair is made on the server, and only its public half leaves it:
+
+1. On the server:
+   ```bash
+   mkdir -m 700 ~/.kalshi-trade
+   openssl genpkey -algorithm ed25519 -out ~/.kalshi-trade/private_key.pem && chmod 600 ~/.kalshi-trade/private_key.pem
+   openssl pkey -in ~/.kalshi-trade/private_key.pem -pubout -out ~/.kalshi-trade/public_key.pem
+   ```
+2. On the laptop, fetch the public half and register it with the laptop's full-access key (`check-key` shows a key's permissions first):
+   ```bash
+   scp -i ~/.ssh/kalshi-recorder.pem azureuser@<server>:.kalshi-trade/public_key.pem /tmp/engine_public_key.pem
+   engine/build/kalshi_live --key-dir ~/.kalshi check-key
+   engine/build/kalshi_live --key-dir ~/.kalshi --real-money make-trading-key /tmp/engine_public_key.pem engine-server
+   ```
+   It prints the new key's ID. A file holding a private key is refused before anything is sent.
+3. On the server, save the ID and check: `echo <ID> > ~/.kalshi-trade/key_id && chmod 600 ~/.kalshi-trade/key_id`, then `~/engine/kalshi_live check-key` should say "It may trade for the engine".
+4. Cash: API orders spend only the cash on KXBTCD's shard 2, and the trading key can't move money, so after depositing, move it from the laptop: `engine/build/kalshi_live --key-dir ~/.kalshi --real-money fund-shard 25`.
+
+To revoke the key: `engine/build/kalshi_live --key-dir ~/.kalshi --real-money revoke-key <ID>` on the laptop, or delete `~/.kalshi-trade` on the server.
+
+**The cancel-latency probe** (plan Decision 85). From the server, each cycle rests one 1¢ YES bid and cancels it 0.3–0.7 seconds later; every 10th cycle triggers the probe's order group instead (which cancels the bid) and resets it. A cycle starts every 2 seconds.
+- **What it times:** for each request, from sending it to Kalshi's reply, and to the private WebSocket's report (the order resting, or canceled). The cancel's report is when the engine knows a quote is gone.
+- **Safety:**
+  - The bid rests where the best YES bid is 30¢ or more, on the next event with 15 minutes left. It sits 29 ticks or more behind the best bid and never crosses; it fills only if someone sells YES at 1¢ that others pay 30¢ or more for, and then can lose at most 1¢.
+  - Each order is post-only, 1 contract, expires within a minute, and rests in an order group with a limit of 1 contract. It goes through the risk gate and the journal first.
+  - The probe stops after 3 fills or 5 failed requests in a row. Ctrl-C stops it after the cycle, and it cancels what it placed.
+  - Orders that aren't the probe's are left alone: no kill switch, and no old order groups deleted. Run it while the engine isn't quoting on the account, since the engine would take the probe's orders for someone else's and stop quoting until it restarts.
+- **Budget:** a cycle costs 12 of Kalshi's rate-limit tokens (an order 10, a cancel 2), about 6 a second against Basic's 100.
+- **Output:** a table of the median, 95th percentile and largest of each, plus the number of replies that needed a new connection. Every request also goes to `~/engine/data/live/latency_<time>.csv`; `probe.hpp` describes the columns. Its journal is `~/engine/data/live/journal.jsonl`.
+
+**Rehearsal on the demo exchange (January 1, from the laptop).**
+- **The demo key, 26 cycles (23:29–23:31 UTC).** Creates took a median of 92.6 ms (95th percentile 97.8 ms), cancels 94.7 (99.1), group triggers 84.2 (94.5, 2 of them) and resets 84.3. The private feed's report came within about a millisecond of each reply. On the demo's thin book (a single strike with a bid, of 5–10¢) demo bots sold YES at 1¢ into three of the bids. The probe stopped at 3 fills as designed, and cash fell by exactly the 3¢ ($26.38 → $26.35). The three cancels Kalshi answered 404 were for orders that had already filled. Nothing was left resting.
+- **A key with only `read` and `write::trade`.** It was made from a public key with `make-trading-key` (a private key file was refused). `check-key` showed those two permissions and said the key may trade. Kalshi refused its shard transfer (403 `insufficient_scope:_write::transfer_required`) and a key made with it (403 `insufficient_scope:_write_required`).
+- **The probe signed with that key, 20 cycles (23:37–23:38 UTC).** No failures and no fills, so those two permissions cover everything the probe and the engine do: orders, cancels, order groups (made, triggered, reset, deleted), the private WebSocket channels, cash and positions. Creates took a median of 92.1 ms (99.2 ms at the 95th percentile) and cancels 86.5 (105.9).
+- **Revoked** with `revoke-key`. The deleted key then got HTTP 401 on its next request.
 
 ## Still to build
 
-Cancel-latency measurements from the server with its own trading key (Decision 88), a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).
+The cancel-latency measurement itself: `kalshi_live latency-probe` on the server, once the trading key is made and shard 2 holds the bankroll. Also a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).

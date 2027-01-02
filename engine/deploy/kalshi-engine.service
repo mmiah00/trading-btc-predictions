@@ -6,8 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 User=azureuser
-# Its own WebSocket feed of Kalshi's books and the relayed index, signed with the recorder's read-only key. The real
-# exchange's address is read-only in the code too (engine/src/rest.hpp): nothing but GET can be sent there.
+# Its own WebSocket feed of Kalshi's books and the relayed index, signed with the recorder's read-only key. Without
+# --quote it uses the real exchange's read-only address (engine/src/rest.hpp): nothing but GET can be sent there.
 ExecStart=/home/azureuser/engine/kalshi_engine --feed kalshi --key-dir /home/azureuser/.kalshi --params /home/azureuser/paper/data/publisher/forecast.json --tape /home/azureuser/engine/data
 Restart=always
 RestartSec=10

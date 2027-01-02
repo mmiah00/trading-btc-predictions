@@ -3,6 +3,7 @@
 #include "ledger.hpp"
 #include "money.hpp"
 #include "orders.hpp"
+#include "probe.hpp"
 #include "rest.hpp"
 #include "risk.hpp"
 #include "schedule.hpp"
@@ -392,6 +393,104 @@ int main(int argc, char** argv) {
         io.run();   // no network: each call throws before connecting
         EQ(refused.size(), size_t(3));
         CHECK(!refused.empty() && refused[0] == "POST /portfolio/orders refused: production market data is read-only");
+    });
+
+    test("rest: the real exchange's trading venue takes writes on the trading host and reads on the read host", [] {
+        const KalshiVenue t = prod_trading_venue(), d = prod_data_venue();
+        CHECK(!t.read_only);
+        EQ(t.rest_host, std::string("external-api.kalshi.com"));
+        EQ(t.read_host, std::string("external-api-read.kalshi.com"));
+        EQ(t.ws_host, d.ws_host);
+        EQ(t.read_host, d.read_host);
+        CHECK(t.prefix == "/trade-api/v2" && t.ws_path == "/trade-api/ws/v2");
+        // A read-only copy refuses writes before sending, as the market data venue does.
+        KalshiVenue ro = t;
+        ro.read_only = true;
+        asio::io_context io;
+        asio::ssl::context tls(asio::ssl::context::tls_client);
+        Rest rest(tls, ro, nullptr);
+        bool refused = false;
+        asio::co_spawn(io, rest.call(beast::http::verb::post, "/portfolio/events/orders", "{}"), [&](std::exception_ptr e, HttpReply) {
+            try {
+                if (e) std::rethrow_exception(e);
+            } catch (const std::logic_error&) {
+                refused = true;
+            } catch (...) {
+            }
+        });
+        io.run();
+        CHECK(refused);
+    });
+
+    test("api keys: parsed from GET /api_keys, and only read plus write::trade may trade real money", [] {
+        auto keys = parse_api_keys(
+            "{\"api_keys\":[{\"api_key_id\":\"k1\",\"name\":\"engine\",\"scopes\":[\"read\",\"write::trade\"],\"key_type\":\"ed25519\","
+            "\"subaccount\":null},{\"api_key_id\":\"k2\",\"name\":\"laptop\",\"scopes\":[\"read\",\"write\"],\"key_type\":\"rsa\"},"
+            "{\"api_key_id\":\"k3\",\"name\":\"recorder\",\"scopes\":[\"read\"],\"key_type\":\"rsa\"},{\"name\":\"no id\"}]}");
+        EQ(keys.size(), size_t(3));
+        CHECK(keys.size() == 3 && keys[0].id == "k1" && keys[0].name == "engine" && keys[0].key_type == "ed25519" &&
+              keys[0].scopes == std::vector<std::string>({"read", "write::trade"}));
+        if (keys.size() == 3) {
+            EQ(trading_key_problem(keys[0]), std::string());
+            CHECK(trading_key_problem(keys[1]).find("full write access") != std::string::npos);
+            CHECK(trading_key_problem(keys[2]).find("no write::trade") != std::string::npos);
+        }
+        auto with = [](std::vector<std::string> sc) { return trading_key_problem(ApiKey{"k", "n", "rsa", std::move(sc)}); };
+        CHECK(with({"read", "write::trade", "write::transfer"}).find("write::transfer") != std::string::npos);   // moves money
+        CHECK(with({"read", "write::trade", "write::transfer"}).find("full write") == std::string::npos);
+        CHECK(with({"read", "write::trade", "write::block_trade_accept"}) != "");
+        CHECK(with({"write::trade"}).find("can't read") != std::string::npos);
+        CHECK(with({"read::portfolio_balance", "write::trade"}).find("can't read") != std::string::npos);
+        EQ(with({"read", "read::portfolio_balance", "write::trade"}), std::string());
+        CHECK(with({}) != "");
+        CHECK(parse_api_keys("not json").empty() && parse_api_keys("{}").empty());
+        EQ(api_key_body("engine", "-----BEGIN PUBLIC KEY-----\nAB\n-----END PUBLIC KEY-----\n", {"read", "write::trade"}),
+           std::string("{\"name\":\"engine\",\"public_key\":\"-----BEGIN PUBLIC KEY-----\\u000aAB\\u000a-----END PUBLIC KEY-----\\u000a\","
+                       "\"scopes\":[\"read\",\"write::trade\"]}"));
+        EQ(parse_api_key_created("{\"api_key_id\":\"k9\"}"), std::string("k9"));
+        EQ(parse_api_key_created("{}"), std::string());
+    });
+
+    test("latency probe: the 1c bid's strike is on the next event with 15 minutes left, with the highest YES bid of 30c or more", [] {
+        const int64_t now = 1'798'405'200'000;   // 2026-12-27 21:00 UTC
+        auto quote = [&](double strike, int64_t close_min, int64_t bid_c, int64_t bid_n = 5, std::string status = "active") {
+            Quote q;
+            q.ticker = "T" + std::to_string(int(strike));
+            q.event = "E" + std::to_string(close_min);
+            q.status = status;
+            q.strike = strike;
+            q.close_ms = now + close_min * 60'000;
+            q.yes_bid_e4 = bid_c * 100;
+            q.bid_e2 = bid_n * 100;
+            q.yes_ask_e4 = bid_c ? (bid_c + 1) * 100 : 0;
+            q.ask_e2 = 100;
+            return q;
+        };
+        // 10 minutes left on the nearer event: skipped for the next one.
+        std::vector<Quote> qs{quote(90000, 10, 95), quote(90000, 70, 60), quote(91000, 70, 80), quote(92000, 70, 80), quote(93000, 70, 20),
+                              quote(89000, 70, 97, 0), quote(88000, 70, 99, 5, "closed")};
+        auto p = probe_strike(qs, now);
+        CHECK(p && p->ticker == "T91000");   // 80c, the lower of the two; 97c shows no size; 99c isn't active
+        CHECK(!probe_strike({quote(90000, 70, 29), quote(91000, 70, 0, 0)}, now));
+        CHECK(!probe_strike({}, now));
+        p = probe_strike({quote(90000, 16, 40), quote(91000, 70, 90)}, now);
+        CHECK(p && p->ticker == "T90000");   // the event settling next, even with a lower bid
+        CHECK(!probe_strike({quote(90000, 16, 20), quote(91000, 70, 90)}, now));   // the next event has none: no later one
+    });
+
+    test("latency probe: median and 95th percentile by nearest rank", [] {
+        auto s = latency_stats({});
+        CHECK(s.n == 0 && s.median == 0 && s.p95 == 0 && s.max == 0);
+        s = latency_stats({7});
+        CHECK(s.n == 1 && s.median == 7 && s.p95 == 7 && s.max == 7);
+        std::vector<double> v;
+        for (int k = 100; k >= 1; --k) v.push_back(k);
+        s = latency_stats(v);
+        CHECK(s.n == 100 && s.median == 50 && s.p95 == 95 && s.max == 100);
+        s = latency_stats({5, 1, 4, 2, 3});
+        CHECK(s.median == 3 && s.p95 == 5 && s.max == 5);
+        s = latency_stats({10, 20});
+        CHECK(s.median == 10 && s.p95 == 20);
     });
 
     std::printf("\n%d of %d checks failed\n", failures, checks);
