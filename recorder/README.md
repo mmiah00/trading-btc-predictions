@@ -4,7 +4,7 @@ Records every KXBTCD market on Kalshi, the BTC index Kalshi relays, and BTC/USD 
 
 ## Build and run
 
-Needs `cmake ninja-build libboost-dev libssl-dev libsimdjson-dev libzstd-dev`, and a Kalshi key in `~/.kalshi/key_id` and `~/.kalshi/private_key.pem`.
+Needs `cmake ninja-build libboost-dev libssl-dev libsimdjson-dev libzstd-dev`, and a Kalshi key in `~/.kalshi/key_id` and `~/.kalshi/private_key.pem`. On the server that key has only Kalshi's `read` permission (the engine's `kalshi_live check-key` shows a key's permissions), so it can't trade.
 
 ```bash
 cmake -S . -B build -G Ninja && cmake --build build

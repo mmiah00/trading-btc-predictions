@@ -133,7 +133,7 @@ Each second is priced 150 ms after it, with everything received by then, so the 
 
 The tape is about 0.5 MB per hour compressed (about 5 MB as text), around 12 strikes a second.
 
-On the server it runs as `kalshi-engine.service` (`--feed kalshi`, signed with the recorder's read-only key), installed or updated with `deploy/deploy.sh <ip>` (it builds without sanitizers in `build-deploy`, runs the tests, checks that the feed had every book trusted, and checks that the recorder and the publisher kept running). The tape goes to `~/engine/data/engine_tape`; the recorder's archive job copies finished hours to Azure, and its health check alerts if the engine stops or its tape goes stale. To see it: `journalctl -u kalshi-engine -n 5 -o cat` (one summary a minute).
+On the server it runs as `kalshi-engine.service` (`--feed kalshi`, signed with the recorder's read-only key), installed or updated with `deploy/deploy.sh <ip>` (it builds without sanitizers in `build-deploy`, runs the tests, checks that the feed had every book trusted, and checks that the recorder and the publisher kept running). The same script installs `kalshi_live` in `~/engine`, which only the owner runs, by hand ("Real money", below). The tape goes to `~/engine/data/engine_tape`; the recorder's archive job copies finished hours to Azure, and its health check alerts if the engine stops or its tape goes stale. To see it: `journalctl -u kalshi-engine -n 5 -o cat` (one summary a minute).
 
 Two things to know:
 
@@ -211,7 +211,7 @@ build/kalshi_engine --feed kalshi --venue demo --key-dir ~/.kalshi-demo --params
 - **E10-M:** held off while the first event was inside its 30-minute cutoff, then found no strike to quote in its window (22:00–22:30): the demo's books, which don't follow the real BTC price, never offered a favorite at 66–90¢ a margin away from p₁. Its YES bids are exercised in the shadow replay instead, and a resting YES bid through the API in `amend-test`.
 - **Stop:** the kill switch left nothing resting and triggered the event's order group, as it does every group.
 
-Not applied yet, as in `maker`: E1's index-move threshold and maximum quote age (Decision 82). L, the cancel latency in the margin, is still the 1-second placeholder until it is measured in production.
+Not applied yet, as in `maker`: E1's index-move threshold and maximum quote age (Decision 82). L, the cancel latency in the margin, is still the 1-second placeholder. It was first measured in production on January 2 (18 ms at the 95th percentile in a quiet hour, "Real money" below), and changes only when E9-M's values are frozen, after a run in a busy hour.
 
 ## Real money: the trading key and `kalshi_live`
 
@@ -245,6 +245,8 @@ kalshi_live --real-money cancel-all    # the kill switch
 
 To revoke the key: `engine/build/kalshi_live --key-dir ~/.kalshi --real-money revoke-key <ID>` on the laptop, or delete `~/.kalshi-trade` on the server.
 
+**Made January 1–2, 2027.** The key pair was made on the server, and its public half was registered from the laptop as "engine-server" with only `read` and `write::trade`; `check-key` on the server says it may trade. $25.00 was moved to shard 2 (the rest of the account stays on shards 0 and 3, where API orders on KXBTCD can't spend it). The account's keys are now: the laptop's ("btc-pred-trading", full access, never loaded by the engine), the recorder's on the server in `~/.kalshi` ("btc-pred-trading-azure", `read` only, as `check-key` shows), and the engine's.
+
 **The cancel-latency probe** (plan Decision 85). From the server, each cycle rests one 1¢ YES bid and cancels it 0.3–0.7 seconds later; every 10th cycle triggers the probe's order group instead (which cancels the bid) and resets it. A cycle starts every 2 seconds.
 - **What it times:** for each request, from sending it to Kalshi's reply, and to the private WebSocket's report (the order resting, or canceled). The cancel's report is when the engine knows a quote is gone.
 - **Safety:**
@@ -255,6 +257,20 @@ To revoke the key: `engine/build/kalshi_live --key-dir ~/.kalshi --real-money re
 - **Budget:** a cycle costs 12 of Kalshi's rate-limit tokens (an order 10, a cancel 2), about 6 a second against Basic's 100.
 - **Output:** a table of the median, 95th percentile and largest of each, plus the number of replies that needed a new connection. Every request also goes to `~/engine/data/live/latency_<time>.csv`; `probe.hpp` describes the columns. Its journal is `~/engine/data/live/journal.jsonl`.
 
+**First production run (January 2, 03:17–03:27 UTC, 10:17 p.m. in New York, from the server).** 300 cycles signed with the server's trading key ("engine-server", `read` and `write::trade` only). The bids were on KXBTCD-27JAN0123-T41099.99, whose best YES bid was 99¢. All 630 requests succeeded, there were no fills, and shard 2 held $25.00 before and after, with nothing left resting.
+
+| Milliseconds | n | median | 95th percentile | largest |
+|---|---|---|---|---|
+| create, reply | 300 | 14.7 | 18.2 | 28.9 |
+| create, private feed's report | 300 | 14.9 | 20.8 | 47.8 |
+| cancel, reply | 270 | 14.5 | 17.9 | 22.4 |
+| cancel, private feed's report | 270 | 14.8 | 18.3 | 60.9 |
+| group trigger, reply | 30 | 14.6 | 16.9 | 18.6 |
+| group trigger, private feed's report | 30 | 14.8 | 18.2 | 18.6 |
+| group reset, reply | 30 | 9.7 | 10.3 | 10.9 |
+
+Every reply came on a kept-alive connection. The slowest cancel report (60.9 ms) followed a reply in 9.8 ms: the feed was late, not the cancel. The copy is in `data/engine/live_prod/`. This was a quiet hour; a busy one should be measured too before L in the margin (`maker`, 1 second until now) is set from it.
+
 **Rehearsal on the demo exchange (January 1, from the laptop).**
 - **The demo key, 26 cycles (23:29–23:31 UTC).** Creates took a median of 92.6 ms (95th percentile 97.8 ms), cancels 94.7 (99.1), group triggers 84.2 (94.5, 2 of them) and resets 84.3. The private feed's report came within about a millisecond of each reply. On the demo's thin book (a single strike with a bid, of 5–10¢) demo bots sold YES at 1¢ into three of the bids. The probe stopped at 3 fills as designed, and cash fell by exactly the 3¢ ($26.38 → $26.35). The three cancels Kalshi answered 404 were for orders that had already filled. Nothing was left resting.
 - **A key with only `read` and `write::trade`.** It was made from a public key with `make-trading-key` (a private key file was refused). `check-key` showed those two permissions and said the key may trade. Kalshi refused its shard transfer (403 `insufficient_scope:_write::transfer_required`) and a key made with it (403 `insufficient_scope:_write_required`).
@@ -263,4 +279,4 @@ To revoke the key: `engine/build/kalshi_live --key-dir ~/.kalshi --real-money re
 
 ## Still to build
 
-The cancel-latency measurement itself: `kalshi_live latency-probe` on the server, once the trading key is made and shard 2 holds the bankroll. Also a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).
+The cancel-latency probe in a busy hour, to go with the quiet one above. Also a live crossing in the cancel race, and cancel-on-pause (`pause-test`: the demo announced its pause on December 30 but never paused).

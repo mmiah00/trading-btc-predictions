@@ -107,7 +107,7 @@ research/model/deploy/deploy.sh <server-ip>     # install or update
 research/model/deploy/results.sh <server-ip>    # copy the decisions here and score them
 ```
 
-The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders.
+The server makes two decisions for every hour, 30 and 15 minutes before it settles. They are scored separately, because both bet on the same result. It has no Kalshi key, so it cannot place orders. (The engine's own trading key on the server, in `~/.kalshi-trade`, is read only by the engine's `kalshi_live` and real-money quoting.)
 
 - After refitting the model, run `deploy.sh` again. `predict.R score` reports each model version apart, per contract and in dollars (version 3 added the trust weight, the skipped strikes, and the $25 sizing; version 4 the relayed-index center and the skipped release hours; version 5 one contract per trade; version 6 Kalshi's fee as charged, rounded up to $0.0001 instead of to the cent, in `research/fees.R`).
 - The release calendar runs to December 2027. From 45 days before it ends, each decision prints a warning; add the next year's dates to `calendar/releases.csv` and run `deploy.sh` again.

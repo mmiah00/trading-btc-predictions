@@ -54,5 +54,8 @@ The live components use C++ for speed. Research uses R and calls the same C++ pr
 | [`recorder/`](recorder/README.md) | C++ market data recorder, with cloud deployment and monitoring |
 | [`pricing_core/`](pricing_core/README.md) | C++ pricing library and its R package |
 | [`research/`](research/README.md) | R code for data, forecasts, and experiments |
+| [`engine/`](engine/README.md) | C++ order engine: per-second pricing and the model tape, shadow quoting, live quoting (demo exchange, and real money only with a key limited to placing and canceling orders), and the cancel-latency probe |
+| [`publisher/`](publisher/README.md) | What the dashboard shows, sent from the server |
+| [`dashboard/`](dashboard/README.md) | The public record of the trading system (React + TypeScript) |
 
 *For research and education. Nothing here is financial advice.*
